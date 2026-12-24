@@ -1,6 +1,6 @@
 import AppKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     private let initialURL: URL?
     private var controllers: [BrowserWindowController] = []
     private let portPicker = PortPickerController()
@@ -142,6 +142,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         activeController?.webView.goForward()
     }
 
+    @objc private func toggleJavaScript() {
+        activeController?.toggleJavaScript()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleJavaScript) {
+            guard let controller = activeController else {
+                menuItem.state = .off
+                return false
+            }
+            menuItem.state = controller.isJavaScriptEnabled ? .on : .off
+            return true
+        }
+        return true
+    }
+
     private func setupMenu() {
         let mainMenu = NSMenu()
 
@@ -207,6 +223,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         viewMenu.addItem(zoomInPlusItem)
         let zoomOutItem = viewMenu.addItem(withTitle: "Zoom Out", action: #selector(zoomOut), keyEquivalent: "-")
         zoomOutItem.target = self
+        viewMenu.addItem(.separator())
+        let jsItem = viewMenu.addItem(withTitle: "JavaScript", action: #selector(toggleJavaScript), keyEquivalent: "")
+        jsItem.target = self
         viewItem.submenu = viewMenu
         mainMenu.addItem(viewItem)
 

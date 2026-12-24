@@ -100,6 +100,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
     private var titleObservation: NSKeyValueObservation?
     private var startPageGeneration = 0
     private var startPageProbes: [ProbeHandle] = []
+    private(set) var isJavaScriptEnabled = true
     var onClose: ((BrowserWindowController) -> Void)?
 
     init(initialURL: URL?) {
@@ -283,6 +284,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
         webView.load(URLRequest(url: StartPage.url))
     }
 
+    func toggleJavaScript() {
+        isJavaScriptEnabled.toggle()
+        if !webView.isStartPage {
+            webView.reload()
+        }
+    }
+
     func promptForURL() {
         guard let window = window else { return }
         let alert = NSAlert()
@@ -322,6 +330,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
     func windowWillClose(_ notification: Notification) {
         cancelStartPageFetches()
         onClose?(self)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        preferences: WKWebpagePreferences,
+        decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
+    ) {
+        let isStart = navigationAction.request.url?.scheme == "porthole"
+        preferences.allowsContentJavaScript = isStart || isJavaScriptEnabled
+        decisionHandler(.allow, preferences)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
