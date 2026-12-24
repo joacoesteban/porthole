@@ -101,6 +101,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
     private var startPageGeneration = 0
     private var startPageProbes: [ProbeHandle] = []
     private(set) var isJavaScriptEnabled = true
+    private(set) var isFloating = false
     var onClose: ((BrowserWindowController) -> Void)?
 
     init(initialURL: URL?) {
@@ -293,6 +294,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
         if !webView.isStartPage {
             webView.reload()
         }
+    }
+
+    func toggleFloating() {
+        isFloating.toggle()
+        window?.level = isFloating ? .floating : .normal
     }
 
     private var webInspector: NSObject? {

@@ -148,6 +148,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         activeController?.toggleJavaScript()
     }
 
+    @objc private func toggleFloating() {
+        activeController?.toggleFloating()
+    }
+
     @objc private func toggleWebInspector() {
         activeController?.toggleWebInspector()
     }
@@ -163,6 +167,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 return false
             }
             menuItem.state = controller.isJavaScriptEnabled ? .on : .off
+            return true
+        }
+        if menuItem.action == #selector(toggleFloating) {
+            guard let controller = activeController else {
+                menuItem.state = .off
+                return false
+            }
+            menuItem.state = controller.isFloating ? .on : .off
             return true
         }
         return true
@@ -258,6 +270,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenu.addItem(.separator())
+        let floatItem = NSMenuItem(title: "Float on Top", action: #selector(toggleFloating), keyEquivalent: "t")
+        floatItem.keyEquivalentModifierMask = [.command, .option]
+        floatItem.target = self
+        windowMenu.addItem(floatItem)
         windowItem.submenu = windowMenu
         mainMenu.addItem(windowItem)
 
