@@ -135,6 +135,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
         view.navigationDelegate = self
         view.uiDelegate = self
         view.allowsBackForwardNavigationGestures = true
+        view.allowsMagnification = true
         if #available(macOS 13.3, *) {
             view.isInspectable = true
         }

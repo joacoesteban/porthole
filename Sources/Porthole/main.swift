@@ -135,7 +135,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     @objc private func resetZoom() {
-        activeController?.webView.pageZoom = 1.0
+        guard let webView = activeController?.webView else { return }
+        webView.pageZoom = 1.0
+        webView.magnification = 1.0
     }
 
     @objc private func goForward() {
