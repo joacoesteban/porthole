@@ -10,10 +10,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         self.initialURL = initialURL
     }
 
+    private static let crossUserPromptKey = "PortholeCrossUserPromptDismissed"
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMenu()
         openWindow(url: initialURL)
         NSApp.activate(ignoringOtherApps: true)
+        promptForCrossUserDiscoveryIfNeeded()
+    }
+
+    private func promptForCrossUserDiscoveryIfNeeded() {
+        guard !UserDefaults.standard.bool(forKey: Self.crossUserPromptKey) else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let alreadyEnabled = PortScanner.hasCrossUserAccess
+            DispatchQueue.main.async {
+                guard let self = self, !alreadyEnabled else { return }
+                self.presentCrossUserDiscoveryPrompt(markDismissed: true)
+            }
+        }
+    }
+
+    @objc private func enableCrossUserDiscovery() {
+        presentCrossUserDiscoveryPrompt(markDismissed: true)
+    }
+
+    private func presentCrossUserDiscoveryPrompt(markDismissed: Bool) {
+        let alert = NSAlert()
+        alert.messageText = "Discover Other Users’ Ports?"
+        alert.informativeText =
+            "By default, Porthole only sees servers started by your user. Enabling this adds a narrow sudoers rule for lsof so Porthole can also list local servers opened by other users on this Mac (such as background agents)."
+        alert.addButton(withTitle: "Enable")
+        alert.addButton(withTitle: "Not Now")
+
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            if markDismissed {
+                UserDefaults.standard.set(true, forKey: Self.crossUserPromptKey)
+            }
+            guard response == .alertFirstButtonReturn else { return }
+            self?.runCrossUserInstall()
+        }
+
+        if let window = activeController?.window {
+            alert.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            handleResponse(alert.runModal())
+        }
+    }
+
+    private func runCrossUserInstall() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let outcome = PortScanner.installCrossUserSudoers()
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                switch outcome {
+                case .installed:
+                    self.controllers
+                        .filter { $0.webView.isStartPage }
+                        .forEach { $0.showStartPage() }
+                case .cancelled:
+                    break
+                case .failed(let message):
+                    let err = NSAlert()
+                    err.alertStyle = .warning
+                    err.messageText = "Couldn’t Enable Cross-User Port Discovery"
+                    err.informativeText = message
+                    err.runModal()
+                }
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -256,6 +320,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if menuItem.action == #selector(copyCurrentURL) || menuItem.action == #selector(openInDefaultBrowser) {
             return activeController?.currentPageURL != nil
         }
+        if menuItem.action == #selector(enableCrossUserDiscovery) {
+            let enabled = PortScanner.hasCrossUserAccess
+            menuItem.state = enabled ? .on : .off
+            return !enabled
+        }
         return true
     }
 
@@ -264,6 +333,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
+        let crossUserItem = appMenu.addItem(withTitle: "Discover Other Users’ Ports…", action: #selector(enableCrossUserDiscovery), keyEquivalent: "")
+        crossUserItem.target = self
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide Porthole", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Porthole", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")

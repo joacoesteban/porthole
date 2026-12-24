@@ -48,6 +48,50 @@ enum PortScanner {
         return task.terminationStatus == 0 ? data : nil
     }
 
+    static var hasCrossUserAccess: Bool {
+        run("/usr/bin/sudo", arguments: ["-n", "/usr/sbin/lsof"] + lsofArgs) != nil
+    }
+
+    enum SudoersInstallOutcome {
+        case installed
+        case cancelled
+        case failed(String)
+    }
+
+    static func installCrossUserSudoers() -> SudoersInstallOutcome {
+        let user = NSUserName()
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+        guard !user.isEmpty, user.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
+            return .failed("Unsupported username: \(user)")
+        }
+
+        let shell = """
+        tmp=$(mktemp /tmp/porthole-lsof.XXXXXX) && \
+        trap 'rm -f "$tmp"' EXIT && \
+        printf '%s ALL=(root) NOPASSWD: /usr/sbin/lsof -nP -iTCP -sTCP\\\\:LISTEN -Fn -Fc\\n' '\(user)' > "$tmp" && \
+        /usr/sbin/visudo -cf "$tmp" && \
+        /usr/bin/install -o root -g wheel -m 0440 "$tmp" /etc/sudoers.d/porthole-lsof
+        """
+
+        let escaped = shell
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let script = NSAppleScript(source: "do shell script \"\(escaped)\" with administrator privileges")
+
+        var errorInfo: NSDictionary?
+        _ = script?.executeAndReturnError(&errorInfo)
+        if let info = errorInfo {
+            let code = (info[NSAppleScript.errorNumber] as? Int) ?? 0
+            if code == -128 {
+                return .cancelled
+            }
+            let message = (info[NSAppleScript.errorMessage] as? String) ?? "Unknown error (\(code))"
+            return .failed(message)
+        }
+
+        return hasCrossUserAccess ? .installed : .failed("Rule installed, but non-interactive sudo lsof still failed.")
+    }
+
     static func listeningPorts() -> [OpenPort] {
         let data = run("/usr/bin/sudo", arguments: ["-n", "/usr/sbin/lsof"] + lsofArgs)
             ?? run("/usr/sbin/lsof", arguments: lsofArgs)
