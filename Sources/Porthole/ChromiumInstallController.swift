@@ -7,6 +7,7 @@ final class ChromiumInstallController: NSObject {
     private let progressBar = NSProgressIndicator()
     private let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
     private weak var parentWindow: NSWindow?
+    private var activeAttemptID: UUID?
 
     override init() {
         panel = NSPanel(
@@ -67,6 +68,8 @@ final class ChromiumInstallController: NSObject {
     }
 
     func presentInstall(in window: NSWindow?, completion: @escaping (Result<Void, Error>) -> Void) {
+        let attemptID = UUID()
+        self.activeAttemptID = attemptID
         self.parentWindow = window
         statusLabel.stringValue = "Connecting…"
         progressBar.isIndeterminate = true
@@ -82,9 +85,11 @@ final class ChromiumInstallController: NSObject {
 
         ChromiumRuntime.shared.downloadAndInstall(
             progress: { [weak self] phase in
+                guard self?.activeAttemptID == attemptID else { return }
                 self?.update(phase)
             },
             completion: { [weak self] result in
+                guard self?.activeAttemptID == attemptID else { return }
                 self?.dismiss()
                 completion(result)
             }
@@ -121,6 +126,7 @@ final class ChromiumInstallController: NSObject {
     }
 
     private func dismiss() {
+        activeAttemptID = nil
         progressBar.stopAnimation(nil)
         if let window = parentWindow, panel.sheetParent === window {
             window.endSheet(panel)

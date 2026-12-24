@@ -73,10 +73,16 @@ int main(int argc, char *argv[]) {
     execPath[size] = '\0';
 
     char *dir = dirname(execPath);
+    char rawFrameworkPath[PATH_MAX];
     char frameworkPath[PATH_MAX];
-    snprintf(frameworkPath, sizeof(frameworkPath),
+    snprintf(rawFrameworkPath, sizeof(rawFrameworkPath),
              "%s/../../../Chromium Embedded Framework.framework/Chromium Embedded Framework", dir);
     free(execPath);
+
+    if (!realpath(rawFrameworkPath, frameworkPath)) {
+        strncpy(frameworkPath, rawFrameworkPath, sizeof(frameworkPath) - 1);
+        frameworkPath[sizeof(frameworkPath) - 1] = '\0';
+    }
 
     void *lib = dlopen(frameworkPath, RTLD_LAZY | RTLD_LOCAL | RTLD_FIRST);
     if (!lib) {

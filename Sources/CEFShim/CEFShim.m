@@ -993,6 +993,8 @@ static PortholeClient *create_porthole_client(CEFBrowserView *owner) {
 
     cef_settings_t settings = {};
     settings.size = sizeof(cef_settings_t);
+    // macOS Seatbelt restricts helper file-read to NSBundle.mainBundle (Porthole.app),
+    // which blocks dlopen of the on-demand CEF runtime stored in Application Support.
     settings.no_sandbox = 1;
     settings.external_message_pump = 1;
     settings.log_severity = LOGSEVERITY_WARNING;

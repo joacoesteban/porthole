@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         didFinishLaunching = true
+        ChromiumRuntime.shared.performPendingUninstallIfNeeded()
         setupMenu()
         if !pendingURLs.isEmpty {
             let urls = pendingURLs
@@ -36,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     func applicationWillTerminate(_ notification: Notification) {
         ChromiumRuntime.shared.shutdown()
+        ChromiumRuntime.shared.performPendingUninstallIfNeeded()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -288,11 +290,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Remove Chromium Runtime?"
-        let needsRelaunchNote = ChromiumRuntime.shared.isInitialized
-            ? " Any open Chromium windows will switch back to WebKit."
-            : ""
-        alert.informativeText =
-            "Deletes the downloaded Chromium Embedded Framework and profile data from ~/Library/Application Support/Porthole.\(needsRelaunchNote)"
+        let detail = ChromiumRuntime.shared.isInitialized
+            ? "Open Chromium windows will switch back to WebKit, and the downloaded Chromium Embedded Framework and profile data will be deleted when Porthole quits."
+            : "Deletes the downloaded Chromium Embedded Framework and profile data from ~/Library/Application Support/Porthole."
+        alert.informativeText = detail
         alert.addButton(withTitle: "Remove")
         alert.addButton(withTitle: "Cancel")
 
@@ -305,7 +306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 }
             }
             do {
-                try ChromiumRuntime.shared.uninstall()
+                _ = try ChromiumRuntime.shared.uninstall()
             } catch {
                 self.presentChromiumError(title: "Couldn’t Remove Chromium Runtime", message: error.localizedDescription, in: self.activeController?.window)
             }
@@ -508,6 +509,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return !ChromiumRuntime.shared.isDownloading
         }
         if menuItem.action == #selector(removeChromiumRuntime) {
+            if ChromiumRuntime.shared.isPendingUninstall {
+                menuItem.title = "Chromium Removal Pending Quit"
+                return false
+            }
+            menuItem.title = "Remove Chromium Runtime…"
             return ChromiumRuntime.shared.isInstalled && !ChromiumRuntime.shared.isDownloading
         }
         if menuItem.action == #selector(toggleJavaScript) {

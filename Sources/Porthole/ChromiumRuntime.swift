@@ -3,7 +3,7 @@ import CEFShim
 import CryptoKit
 import Foundation
 
-final class ChromiumRuntime: NSObject, URLSessionDownloadDelegate {
+final class ChromiumRuntime: NSObject {
     static let shared = ChromiumRuntime()
 
     static let cefVersion = "156.0.35+gee5e2fa+chromium-156.0.8078.149"
@@ -11,6 +11,7 @@ final class ChromiumRuntime: NSObject, URLSessionDownloadDelegate {
         string: "https://cef-builds.spotifycdn.com/cef_binary_156.0.35%2Bgee5e2fa%2Bchromium-156.0.8078.149_macosarm64_minimal.tar.xz"
     )!
     private static let expectedSHA1 = "14032aaff696366d738ad54868cb7e52f4c610cb"
+    private static let pendingUninstallKey = "PortholePendingChromiumUninstall"
 
     private static let helperVariants: [(name: String, bundleSuffix: String)] = [
         ("Porthole Helper", "helper"),
@@ -25,6 +26,11 @@ final class ChromiumRuntime: NSObject, URLSessionDownloadDelegate {
         case verifying
         case extracting
         case preparingHelpers
+    }
+
+    enum UninstallOutcome {
+        case removed
+        case scheduledForQuit
     }
 
     enum RuntimeError: LocalizedError {
@@ -56,17 +62,193 @@ final class ChromiumRuntime: NSObject, URLSessionDownloadDelegate {
         }
     }
 
-    private var fm: FileManager { .default }
-    private var activeSession: URLSession?
-    private var activeTask: URLSessionDownloadTask?
-    private var progressHandler: ((InstallPhase) -> Void)?
-    private var completionHandler: ((Result<Void, Error>) -> Void)?
-    private var browserDelegates: [Int: WeakChromiumView] = [:]
-
     private final class WeakChromiumView {
         weak var value: ChromiumEngineView?
         init(_ value: ChromiumEngineView) { self.value = value }
     }
+
+    private final class DownloadAttempt: NSObject, URLSessionDownloadDelegate {
+        private let lock = NSLock()
+        private let runtime: ChromiumRuntime
+        private let progress: (InstallPhase) -> Void
+        private let completion: (Result<Void, Error>) -> Void
+        private let onFinished: (DownloadAttempt) -> Void
+        private var session: URLSession?
+        private var task: URLSessionDownloadTask?
+        private var finished = false
+        private var cancelled = false
+
+        init(
+            runtime: ChromiumRuntime,
+            progress: @escaping (InstallPhase) -> Void,
+            completion: @escaping (Result<Void, Error>) -> Void,
+            onFinished: @escaping (DownloadAttempt) -> Void
+        ) {
+            self.runtime = runtime
+            self.progress = progress
+            self.completion = completion
+            self.onFinished = onFinished
+            super.init()
+        }
+
+        func start() {
+            let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+            let task = session.downloadTask(with: ChromiumRuntime.downloadURL)
+            lock.lock()
+            if cancelled {
+                lock.unlock()
+                session.invalidateAndCancel()
+                return
+            }
+            self.session = session
+            self.task = task
+            lock.unlock()
+            task.resume()
+        }
+
+        func cancel() {
+            lock.lock()
+            let alreadyFinished = finished
+            cancelled = true
+            finished = true
+            let currentTask = task
+            let currentSession = session
+            task = nil
+            session = nil
+            lock.unlock()
+
+            currentTask?.cancel()
+            currentSession?.invalidateAndCancel()
+            if !alreadyFinished {
+                DispatchQueue.main.async {
+                    self.onFinished(self)
+                    self.completion(.failure(RuntimeError.cancelled))
+                }
+            }
+        }
+
+        private var isActive: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return !cancelled && !finished
+        }
+
+        private func emitProgress(_ phase: InstallPhase) {
+            guard isActive else { return }
+            DispatchQueue.main.async {
+                guard self.isActive else { return }
+                self.progress(phase)
+            }
+        }
+
+        private func complete(_ result: Result<Void, Error>) {
+            lock.lock()
+            if finished {
+                lock.unlock()
+                return
+            }
+            finished = true
+            let currentSession = session
+            task = nil
+            session = nil
+            lock.unlock()
+
+            currentSession?.finishTasksAndInvalidate()
+            DispatchQueue.main.async {
+                self.onFinished(self)
+                self.completion(result)
+            }
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            downloadTask: URLSessionDownloadTask,
+            didWriteData bytesWritten: Int64,
+            totalBytesWritten: Int64,
+            totalBytesExpectedToWrite: Int64
+        ) {
+            emitProgress(.downloading(received: totalBytesWritten, expected: totalBytesExpectedToWrite))
+        }
+
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+            guard isActive else { return }
+
+            let tempArchive = FileManager.default.temporaryDirectory
+                .appendingPathComponent("porthole-cef-\(UUID().uuidString).tar.xz")
+            do {
+                try FileManager.default.moveItem(at: location, to: tempArchive)
+            } catch {
+                complete(.failure(error))
+                return
+            }
+
+            DispatchQueue.global(qos: .userInitiated).async {
+                let fm = FileManager.default
+                defer { try? fm.removeItem(at: tempArchive) }
+
+                do {
+                    guard self.isActive else { return }
+                    self.emitProgress(.verifying)
+                    let actualSHA1 = try self.runtime.sha1Hex(of: tempArchive)
+                    guard actualSHA1 == ChromiumRuntime.expectedSHA1 else {
+                        throw RuntimeError.checksumMismatch(expected: ChromiumRuntime.expectedSHA1, actual: actualSHA1)
+                    }
+
+                    guard self.isActive else { return }
+                    self.emitProgress(.extracting)
+                    let stagingDir = self.runtime.chromiumRootDirectory
+                        .appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
+                    try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+                    defer { try? fm.removeItem(at: stagingDir) }
+
+                    let extractResult = self.runtime.runProcess(
+                        "/usr/bin/tar",
+                        arguments: [
+                            "-xf", tempArchive.path,
+                            "-C", stagingDir.path,
+                            "--strip-components=2",
+                            "*/Release/Chromium Embedded Framework.framework",
+                        ]
+                    )
+                    guard extractResult.status == 0 else {
+                        throw RuntimeError.extractionFailed(extractResult.stderr)
+                    }
+
+                    let extractedFramework = stagingDir
+                        .appendingPathComponent("Chromium Embedded Framework.framework", isDirectory: true)
+                    guard fm.fileExists(atPath: extractedFramework.appendingPathComponent("Chromium Embedded Framework").path) else {
+                        throw RuntimeError.extractionFailed("Chromium Embedded Framework binary missing after extraction.")
+                    }
+
+                    guard self.isActive else { return }
+                    self.emitProgress(.preparingHelpers)
+                    try self.runtime.installHelperBundles(into: stagingDir)
+
+                    guard self.isActive else { return }
+                    if fm.fileExists(atPath: self.runtime.runtimeDirectory.path) {
+                        try fm.removeItem(at: self.runtime.runtimeDirectory)
+                    }
+                    try fm.moveItem(at: stagingDir, to: self.runtime.runtimeDirectory)
+                    self.complete(.success(()))
+                } catch {
+                    self.complete(.failure(error))
+                }
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            guard let error = error else { return }
+            let nsError = error as NSError
+            let finalError: Error = (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled)
+                ? RuntimeError.cancelled
+                : error
+            complete(.failure(finalError))
+        }
+    }
+
+    private var fm: FileManager { .default }
+    private var activeDownload: DownloadAttempt?
+    private var browserDelegates: [Int: WeakChromiumView] = [:]
 
     var baseDirectory: URL {
         let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -103,6 +285,11 @@ final class ChromiumRuntime: NSObject, URLSessionDownloadDelegate {
         runtimeDirectory.appendingPathComponent(".helper-sha256")
     }
 
+    var isPendingUninstall: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.pendingUninstallKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.pendingUninstallKey) }
+    }
+
     var isInstalled: Bool {
         fm.fileExists(atPath: frameworkBinary.path)
             && fm.fileExists(atPath: helperExecutablePath.path)
@@ -113,7 +300,7 @@ final class ChromiumRuntime: NSObject, URLSessionDownloadDelegate {
     }
 
     var isDownloading: Bool {
-        activeTask != nil
+        activeDownload != nil
     }
 
     func register(view: ChromiumEngineView, browserID: Int) {
@@ -129,6 +316,7 @@ final class ChromiumRuntime: NSObject, URLSessionDownloadDelegate {
         guard isInstalled else {
             throw RuntimeError.initializationFailed("Chromium runtime is not installed.")
         }
+        isPendingUninstall = false
         try refreshHelpersIfNeeded()
 
         if CEFManager.shared.isInitialized {
@@ -161,7 +349,27 @@ final class ChromiumRuntime: NSObject, URLSessionDownloadDelegate {
         CEFManager.shared.shutdown()
     }
 
-    func uninstall() throws {
+    func uninstall() throws -> UninstallOutcome {
+        if isInitialized {
+            isPendingUninstall = true
+            return .scheduledForQuit
+        }
+        try removeRuntimeFiles()
+        isPendingUninstall = false
+        return .removed
+    }
+
+    func performPendingUninstallIfNeeded() {
+        guard isPendingUninstall, !isInitialized else { return }
+        do {
+            try removeRuntimeFiles()
+            isPendingUninstall = false
+        } catch {
+            fputs("Deferred Chromium removal failed: \(error.localizedDescription)\n", stderr)
+        }
+    }
+
+    private func removeRuntimeFiles() throws {
         if fm.fileExists(atPath: chromiumRootDirectory.path) {
             try fm.removeItem(at: chromiumRootDirectory)
         }
@@ -185,117 +393,26 @@ final class ChromiumRuntime: NSObject, URLSessionDownloadDelegate {
         }
 
         cancelDownload()
-        self.progressHandler = progress
-        self.completionHandler = completion
+        isPendingUninstall = false
 
-        let config = URLSessionConfiguration.default
-        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-        let task = session.downloadTask(with: Self.downloadURL)
-        self.activeSession = session
-        self.activeTask = task
-        task.resume()
+        let attempt = DownloadAttempt(
+            runtime: self,
+            progress: progress,
+            completion: completion,
+            onFinished: { [weak self] finishedAttempt in
+                if self?.activeDownload === finishedAttempt {
+                    self?.activeDownload = nil
+                }
+            }
+        )
+        activeDownload = attempt
+        attempt.start()
     }
 
     func cancelDownload() {
-        activeTask?.cancel()
-        activeSession?.invalidateAndCancel()
-        activeTask = nil
-        activeSession = nil
-        progressHandler = nil
-        completionHandler = nil
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        let handler = progressHandler
-        DispatchQueue.main.async {
-            handler?(.downloading(received: totalBytesWritten, expected: totalBytesExpectedToWrite))
-        }
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        let progress = progressHandler
-        let completion = completionHandler
-
-        let tempArchive = fm.temporaryDirectory.appendingPathComponent("porthole-cef-\(UUID().uuidString).tar.xz")
-        do {
-            try fm.moveItem(at: location, to: tempArchive)
-        } catch {
-            finishInstall(.failure(error), completion: completion)
-            return
-        }
-
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
-            defer { try? self.fm.removeItem(at: tempArchive) }
-
-            do {
-                DispatchQueue.main.async { progress?(.verifying) }
-                let actualSHA1 = try self.sha1Hex(of: tempArchive)
-                guard actualSHA1 == Self.expectedSHA1 else {
-                    throw RuntimeError.checksumMismatch(expected: Self.expectedSHA1, actual: actualSHA1)
-                }
-
-                DispatchQueue.main.async { progress?(.extracting) }
-                let stagingDir = self.chromiumRootDirectory.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
-                try self.fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
-                defer { try? self.fm.removeItem(at: stagingDir) }
-
-                let extractResult = self.runProcess(
-                    "/usr/bin/tar",
-                    arguments: [
-                        "-xf", tempArchive.path,
-                        "-C", stagingDir.path,
-                        "--strip-components=2",
-                        "*/Release/Chromium Embedded Framework.framework",
-                    ]
-                )
-                guard extractResult.status == 0 else {
-                    throw RuntimeError.extractionFailed(extractResult.stderr)
-                }
-
-                let extractedFramework = stagingDir.appendingPathComponent("Chromium Embedded Framework.framework", isDirectory: true)
-                guard self.fm.fileExists(atPath: extractedFramework.appendingPathComponent("Chromium Embedded Framework").path) else {
-                    throw RuntimeError.extractionFailed("Chromium Embedded Framework binary missing after extraction.")
-                }
-
-                DispatchQueue.main.async { progress?(.preparingHelpers) }
-                try self.installHelperBundles(into: stagingDir)
-
-                if self.fm.fileExists(atPath: self.runtimeDirectory.path) {
-                    try self.fm.removeItem(at: self.runtimeDirectory)
-                }
-                try self.fm.moveItem(at: stagingDir, to: self.runtimeDirectory)
-                self.finishInstall(.success(()), completion: completion)
-            } catch {
-                self.finishInstall(.failure(error), completion: completion)
-            }
-        }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let error = error else { return }
-        let nsError = error as NSError
-        let finalError: Error = (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled)
-            ? RuntimeError.cancelled
-            : error
-        finishInstall(.failure(finalError), completion: completionHandler)
-    }
-
-    private func finishInstall(_ result: Result<Void, Error>, completion: ((Result<Void, Error>) -> Void)?) {
-        DispatchQueue.main.async { [weak self] in
-            self?.activeSession?.finishTasksAndInvalidate()
-            self?.activeSession = nil
-            self?.activeTask = nil
-            self?.progressHandler = nil
-            self?.completionHandler = nil
-            completion?(result)
-        }
+        let current = activeDownload
+        activeDownload = nil
+        current?.cancel()
     }
 
     private func sha1Hex(of fileURL: URL) throws -> String {

@@ -125,11 +125,8 @@ final class ChromiumEngineView: NSObject, BrowserEngineView, CEFBrowserViewDeleg
 
         cefView.executeDevToolsMethod("Network.clearBrowserCache", jsonParams: nil)
         cefView.executeDevToolsMethod("Network.clearBrowserCookies", jsonParams: nil)
-        if let current = url, let scheme = current.scheme, let currentHost = current.host {
-            let currentOrigin = current.port.map { "\(scheme)://\(currentHost):\($0)" } ?? "\(scheme)://\(currentHost)"
-            if let json = encodeJSONObject(["origin": currentOrigin, "storageTypes": "all"]) {
-                cefView.executeDevToolsMethod("Storage.clearDataForOrigin", jsonParams: json)
-            }
+        if let json = encodeJSONObject(["origin": "*", "storageTypes": "all"]) {
+            cefView.executeDevToolsMethod("Storage.clearDataForOrigin", jsonParams: json)
         }
         cefView.clearCookies(forURL: nil) { [weak self] in
             if reload {
