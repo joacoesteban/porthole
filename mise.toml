@@ -1,0 +1,47 @@
+[tasks.build]
+description = "Build release binary"
+run = "swift build -c release"
+
+[tasks.icon]
+description = "Generate AppIcon.icns"
+run = """
+rm -rf .build/AppIcon.iconset
+mkdir -p .build
+swift scripts/make-icon.swift .build/AppIcon.iconset
+iconutil -c icns .build/AppIcon.iconset -o .build/AppIcon.icns
+rm -rf .build/AppIcon.iconset
+"""
+
+[tasks.bundle]
+description = "Assemble and ad-hoc sign .build/Porthole.app"
+depends = ["build", "icon"]
+run = """
+APP=".build/Porthole.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp .build/release/Porthole "$APP/Contents/MacOS/Porthole"
+cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp .build/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+codesign --force --deep --sign - "$APP"
+"""
+
+[tasks.install]
+description = "Install Porthole.app into /Applications"
+depends = ["bundle"]
+run = """
+rm -rf /Applications/Porthole.app
+cp -R .build/Porthole.app /Applications/Porthole.app
+touch /Applications/Porthole.app
+"""
+
+[tasks.run]
+description = "Install and relaunch Porthole.app"
+depends = ["install"]
+run = """
+PID=$(pgrep -f "Porthole.app/Contents/MacOS/Porthole" | head -n 1 || true)
+if [ -n "$PID" ]; then
+  kill "$PID" || true
+  sleep 0.3
+fi
+open /Applications/Porthole.app
+"""
