@@ -152,6 +152,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         activeController?.toggleFloating()
     }
 
+    @objc private func copyCurrentURL() {
+        activeController?.copyCurrentURL()
+    }
+
+    @objc private func openInDefaultBrowser() {
+        activeController?.openInDefaultBrowser()
+    }
+
     @objc private func toggleWebInspector() {
         activeController?.toggleWebInspector()
     }
@@ -176,6 +184,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             }
             menuItem.state = controller.isFloating ? .on : .off
             return true
+        }
+        if menuItem.action == #selector(copyCurrentURL) || menuItem.action == #selector(openInDefaultBrowser) {
+            return activeController?.currentPageURL != nil
         }
         return true
     }
@@ -203,6 +214,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         startPageItem.keyEquivalentModifierMask = [.command, .shift]
         startPageItem.target = self
         fileMenu.addItem(startPageItem)
+        fileMenu.addItem(.separator())
+        let copyURLItem = NSMenuItem(title: "Copy URL", action: #selector(copyCurrentURL), keyEquivalent: "C")
+        copyURLItem.keyEquivalentModifierMask = [.command, .shift]
+        copyURLItem.target = self
+        fileMenu.addItem(copyURLItem)
+        let openBrowserItem = NSMenuItem(title: "Open in Default Browser", action: #selector(openInDefaultBrowser), keyEquivalent: "o")
+        openBrowserItem.keyEquivalentModifierMask = [.command, .option]
+        openBrowserItem.target = self
+        fileMenu.addItem(openBrowserItem)
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = fileMenu

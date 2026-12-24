@@ -17,6 +17,8 @@ final class LocalWebView: WKWebView {
     var onSelectPort: ((Int) -> Void)?
     var onOpenURL: (() -> Void)?
     var onStartPage: (() -> Void)?
+    var onCopyURL: (() -> Void)?
+    var onOpenInBrowser: (() -> Void)?
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
@@ -37,6 +39,15 @@ final class LocalWebView: WKWebView {
         menu.addItem(portsItem)
         menu.addItem(openURLItem)
         menu.addItem(startPageItem)
+
+        if !isStartPage, let current = url, current.absoluteString != "about:blank" {
+            let copyItem = NSMenuItem(title: "Copy URL", action: #selector(triggerCopyURL), keyEquivalent: "")
+            copyItem.target = self
+            let browserItem = NSMenuItem(title: "Open in Default Browser", action: #selector(triggerOpenInBrowser), keyEquivalent: "")
+            browserItem.target = self
+            menu.addItem(copyItem)
+            menu.addItem(browserItem)
+        }
     }
 
     func populate(_ menu: NSMenu, with ports: [OpenPort]) {
@@ -72,6 +83,14 @@ final class LocalWebView: WKWebView {
 
     @objc private func triggerStartPage() {
         onStartPage?()
+    }
+
+    @objc private func triggerCopyURL() {
+        onCopyURL?()
+    }
+
+    @objc private func triggerOpenInBrowser() {
+        onOpenInBrowser?()
     }
 
     var isStartPage: Bool {
@@ -151,6 +170,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
         }
         view.onStartPage = { [weak self] in
             self?.showStartPage()
+        }
+        view.onCopyURL = { [weak self] in
+            self?.copyCurrentURL()
+        }
+        view.onOpenInBrowser = { [weak self] in
+            self?.openInDefaultBrowser()
         }
 
         titleObservation = view.observe(\.title, options: [.new]) { [weak self] webView, _ in
@@ -299,6 +324,25 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
     func toggleFloating() {
         isFloating.toggle()
         window?.level = isFloating ? .floating : .normal
+    }
+
+    var currentPageURL: URL? {
+        guard !webView.isStartPage, let url = webView.url, url.absoluteString != "about:blank" else {
+            return nil
+        }
+        return url
+    }
+
+    func copyCurrentURL() {
+        guard let url = currentPageURL else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(url.absoluteString, forType: .string)
+    }
+
+    func openInDefaultBrowser() {
+        guard let url = currentPageURL else { return }
+        NSWorkspace.shared.open(url)
     }
 
     private var webInspector: NSObject? {
