@@ -1,11 +1,10 @@
 import AppKit
-import WebKit
 
 final class FindBarController: NSObject, NSTextFieldDelegate {
     private let panel: KeyablePanel
     private let searchField = NSTextField()
     private let statusLabel = NSTextField(labelWithString: "")
-    private weak var targetWebView: WKWebView?
+    private weak var targetEngine: BrowserEngineView?
     private weak var parentWindow: NSWindow?
 
     override init() {
@@ -94,8 +93,8 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
         panel.isVisible
     }
 
-    func show(for webView: WKWebView, in window: NSWindow) {
-        self.targetWebView = webView
+    func show(for engineView: BrowserEngineView, in window: NSWindow) {
+        self.targetEngine = engineView
         self.parentWindow = window
 
         let parentFrame = window.frame
@@ -112,7 +111,7 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
     func dismiss() {
         panel.orderOut(nil)
         statusLabel.stringValue = ""
-        targetWebView?.evaluateJavaScript("window.getSelection && window.getSelection().removeAllRanges()")
+        targetEngine?.clearFind()
         parentWindow?.makeKeyAndOrderFront(nil)
     }
 
@@ -132,19 +131,14 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
         let query = searchField.stringValue
         guard !query.isEmpty else {
             statusLabel.stringValue = ""
-            targetWebView?.evaluateJavaScript("window.getSelection && window.getSelection().removeAllRanges()")
+            targetEngine?.clearFind()
             return
         }
-        guard let webView = targetWebView else { return }
+        guard let engineView = targetEngine else { return }
 
-        let config = WKFindConfiguration()
-        config.backwards = backwards
-        config.caseSensitive = false
-        config.wraps = true
-
-        webView.find(query, configuration: config) { [weak self] result in
+        engineView.find(query, backwards: backwards) { [weak self] matchFound in
             DispatchQueue.main.async {
-                self?.statusLabel.stringValue = result.matchFound ? "" : "No matches"
+                self?.statusLabel.stringValue = matchFound ? "" : "No matches"
             }
         }
     }
