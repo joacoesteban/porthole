@@ -346,20 +346,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
 
     private func applyOutlines() {
         guard !webView.isStartPage else { return }
-        if isOutlinesEnabled {
-            let js = """
-            (function() {
-              if (document.getElementById('__porthole_outlines__')) return;
-              const style = document.createElement('style');
-              style.id = '__porthole_outlines__';
-              style.textContent = '*, *::before, *::after { outline: 1px solid rgba(255, 69, 58, 0.55) !important; outline-offset: -1px !important; }';
-              (document.head || document.documentElement).appendChild(style);
-            })();
-            """
-            webView.evaluateJavaScript(js)
-        } else {
-            webView.evaluateJavaScript("document.getElementById('__porthole_outlines__')?.remove();")
-        }
+        webView.evaluateJavaScript(isOutlinesEnabled ? LayoutOverlay.enableScript : LayoutOverlay.disableScript)
     }
 
     func resizeViewport(width: CGFloat, height: CGFloat) {
