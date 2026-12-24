@@ -121,7 +121,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
         window.title = initialURL?.absoluteString ?? "Porthole"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.center()
+        if !window.setFrameUsingName("PortholeMainWindow") {
+            window.center()
+        }
+        window.setFrameAutosaveName("PortholeMainWindow")
         window.contentView = view
 
         super.init(window: window)
