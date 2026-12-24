@@ -121,6 +121,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
     private var startPageProbes: [ProbeHandle] = []
     private(set) var isJavaScriptEnabled = true
     private(set) var isFloating = false
+    private(set) var isMobileUserAgent = false
     var onClose: ((BrowserWindowController) -> Void)?
 
     init(initialURL: URL?) {
@@ -324,6 +325,38 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
     func toggleFloating() {
         isFloating.toggle()
         window?.level = isFloating ? .floating : .normal
+    }
+
+    private static let mobileUserAgent =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
+    func toggleMobileUserAgent() {
+        isMobileUserAgent.toggle()
+        webView.customUserAgent = isMobileUserAgent ? Self.mobileUserAgent : nil
+        if !webView.isStartPage {
+            webView.reload()
+        }
+    }
+
+    func resizeViewport(width: CGFloat, height: CGFloat) {
+        guard let window = window else { return }
+        var frame = window.frame
+        let topY = frame.maxY
+        var targetWidth = width
+        var targetHeight = height
+
+        if let visible = window.screen?.visibleFrame {
+            targetWidth = min(targetWidth, visible.width)
+            targetHeight = min(targetHeight, visible.height)
+            frame.size = NSSize(width: targetWidth, height: targetHeight)
+            frame.origin.y = max(visible.minY, min(topY - targetHeight, visible.maxY - targetHeight))
+            frame.origin.x = max(visible.minX, min(frame.origin.x, visible.maxX - targetWidth))
+        } else {
+            frame.size = NSSize(width: targetWidth, height: targetHeight)
+            frame.origin.y = topY - targetHeight
+        }
+
+        window.setFrame(frame, display: true, animate: true)
     }
 
     var currentPageURL: URL? {

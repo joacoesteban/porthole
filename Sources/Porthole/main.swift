@@ -152,6 +152,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         activeController?.toggleFloating()
     }
 
+    @objc private func toggleMobileUserAgent() {
+        activeController?.toggleMobileUserAgent()
+    }
+
+    private static let viewportPresets: [(title: String, width: CGFloat, height: CGFloat, key: String)] = [
+        ("Mobile (390×844)", 390, 844, "1"),
+        ("Tablet (768×1024)", 768, 1024, "2"),
+        ("Desktop (1280×800)", 1280, 800, "3"),
+        ("Wide (1440×900)", 1440, 900, "4"),
+    ]
+
+    @objc private func selectViewportPreset(_ sender: NSMenuItem) {
+        let index = sender.tag
+        guard index >= 0 && index < Self.viewportPresets.count else { return }
+        let preset = Self.viewportPresets[index]
+        activeController?.resizeViewport(width: preset.width, height: preset.height)
+    }
+
     @objc private func copyCurrentURL() {
         activeController?.copyCurrentURL()
     }
@@ -191,6 +209,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 return false
             }
             menuItem.state = controller.isFloating ? .on : .off
+            return true
+        }
+        if menuItem.action == #selector(toggleMobileUserAgent) {
+            guard let controller = activeController else {
+                menuItem.state = .off
+                return false
+            }
+            menuItem.state = controller.isMobileUserAgent ? .on : .off
             return true
         }
         if menuItem.action == #selector(copyCurrentURL) || menuItem.action == #selector(openInDefaultBrowser) {
@@ -276,6 +302,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         viewMenu.addItem(.separator())
         let jsItem = viewMenu.addItem(withTitle: "JavaScript", action: #selector(toggleJavaScript), keyEquivalent: "")
         jsItem.target = self
+        let mobileUAItem = viewMenu.addItem(withTitle: "Mobile User Agent", action: #selector(toggleMobileUserAgent), keyEquivalent: "")
+        mobileUAItem.target = self
         viewMenu.addItem(.separator())
         let inspectItem = NSMenuItem(title: "Toggle Web Inspector", action: #selector(toggleWebInspector), keyEquivalent: "i")
         inspectItem.keyEquivalentModifierMask = [.command, .option]
@@ -313,6 +341,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         floatItem.keyEquivalentModifierMask = [.command, .option]
         floatItem.target = self
         windowMenu.addItem(floatItem)
+
+        let viewportItem = NSMenuItem(title: "Viewport", action: nil, keyEquivalent: "")
+        let viewportMenu = NSMenu(title: "Viewport")
+        for (index, preset) in Self.viewportPresets.enumerated() {
+            let item = NSMenuItem(title: preset.title, action: #selector(selectViewportPreset(_:)), keyEquivalent: preset.key)
+            item.keyEquivalentModifierMask = [.command, .option]
+            item.tag = index
+            item.target = self
+            viewportMenu.addItem(item)
+        }
+        viewportItem.submenu = viewportMenu
+        windowMenu.addItem(viewportItem)
+
         windowItem.submenu = windowMenu
         mainMenu.addItem(windowItem)
 
