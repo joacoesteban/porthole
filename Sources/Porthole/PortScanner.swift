@@ -14,8 +14,13 @@ struct OpenPort {
 
 enum PortScanner {
     private static let excludedPrefixes = ["/System/", "/usr/libexec/", "/usr/sbin/"]
+    private static let excludedProcesses: Set<String> = [
+        "launchd", "kdc", "mDNSResponder", "ControlCenter", "rapportd",
+    ]
+    private static let lsofArgs = ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fn", "-Fc"]
 
-    private static func isSystemProcess(pid: Int32) -> Bool {
+    private static func isSystemProcess(pid: Int32, name: String) -> Bool {
+        if excludedProcesses.contains(name) { return true }
         var buffer = [CChar](repeating: 0, count: 4096)
         let len = proc_pidpath(pid, &buffer, UInt32(buffer.count))
         guard len > 0 else { return false }
@@ -23,10 +28,10 @@ enum PortScanner {
         return excludedPrefixes.contains { path.hasPrefix($0) }
     }
 
-    static func listeningPorts() -> [OpenPort] {
+    private static func run(_ executable: String, arguments: [String]) -> Data? {
         let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-        task.arguments = ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fn", "-Fc"]
+        task.executableURL = URL(fileURLWithPath: executable)
+        task.arguments = arguments
 
         let pipe = Pipe()
         task.standardOutput = pipe
@@ -35,16 +40,23 @@ enum PortScanner {
         do {
             try task.run()
         } catch {
-            return []
+            return nil
         }
 
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
+        return task.terminationStatus == 0 ? data : nil
+    }
+
+    static func listeningPorts() -> [OpenPort] {
+        let data = run("/usr/bin/sudo", arguments: ["-n", "/usr/sbin/lsof"] + lsofArgs)
+            ?? run("/usr/sbin/lsof", arguments: lsofArgs)
+        guard let data = data else { return [] }
 
         guard let output = String(data: data, encoding: .utf8) else { return [] }
 
+        var currentPID: Int32 = 0
         var currentProcess = ""
-        var skipCurrentPID = false
         var byPort: [Int: String] = [:]
 
         for line in output.split(separator: "\n") {
@@ -53,15 +65,12 @@ enum PortScanner {
 
             switch tag {
             case "p":
-                if let pid = Int32(value) {
-                    skipCurrentPID = isSystemProcess(pid: pid)
-                } else {
-                    skipCurrentPID = false
-                }
+                currentPID = Int32(value) ?? 0
+                currentProcess = ""
             case "c":
                 currentProcess = value
             case "n":
-                guard !skipCurrentPID else { continue }
+                guard !isSystemProcess(pid: currentPID, name: currentProcess) else { continue }
                 if let colon = value.lastIndex(of: ":"),
                    let port = Int(value[value.index(after: colon)...]),
                    byPort[port] == nil {
