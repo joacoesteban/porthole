@@ -345,6 +345,31 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
         NSWorkspace.shared.open(url)
     }
 
+    func clearSiteData(all: Bool = false) {
+        let store = webView.configuration.websiteDataStore
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let shouldReload = !webView.isStartPage
+
+        if all || currentPageURL?.host == nil {
+            store.removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in
+                if shouldReload {
+                    self?.webView.reloadFromOrigin()
+                }
+            }
+            return
+        }
+
+        let host = currentPageURL!.host!.lowercased()
+        store.fetchDataRecords(ofTypes: types) { [weak self] records in
+            let matching = records.filter { $0.displayName.lowercased() == host }
+            store.removeData(ofTypes: types, for: matching) {
+                if shouldReload {
+                    self?.webView.reloadFromOrigin()
+                }
+            }
+        }
+    }
+
     private var webInspector: NSObject? {
         webView.responds(to: Selector(("_inspector")))
             ? webView.value(forKey: "_inspector") as? NSObject

@@ -160,6 +160,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         activeController?.openInDefaultBrowser()
     }
 
+    @objc private func clearSiteData() {
+        activeController?.clearSiteData(all: false)
+    }
+
+    @objc private func clearAllSiteData() {
+        activeController?.clearSiteData(all: true)
+    }
+
     @objc private func toggleWebInspector() {
         activeController?.toggleWebInspector()
     }
@@ -277,6 +285,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         selectElementItem.keyEquivalentModifierMask = [.command, .option]
         selectElementItem.target = self
         viewMenu.addItem(selectElementItem)
+        viewMenu.addItem(.separator())
+        let clearDataItem = NSMenuItem(title: "Clear Site Data", action: #selector(clearSiteData), keyEquivalent: "\u{08}")
+        clearDataItem.keyEquivalentModifierMask = [.command, .shift]
+        clearDataItem.target = self
+        viewMenu.addItem(clearDataItem)
+        let clearAllDataItem = NSMenuItem(title: "Clear All Site Data", action: #selector(clearAllSiteData), keyEquivalent: "\u{08}")
+        clearAllDataItem.keyEquivalentModifierMask = [.command, .shift, .option]
+        clearAllDataItem.isAlternate = true
+        clearAllDataItem.target = self
+        viewMenu.addItem(clearAllDataItem)
         viewItem.submenu = viewMenu
         mainMenu.addItem(viewItem)
 
