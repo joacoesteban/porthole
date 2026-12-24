@@ -12,11 +12,14 @@ final class ChromiumEngineView: NSObject, BrowserEngineView, CEFBrowserViewDeleg
     private var findCompletion: ((Bool) -> Void)?
     private var registeredBrowserID: Int?
 
-    init(initialURL: URL = StartPage.url, delegate: BrowserEngineDelegate) {
+    init(initialURL: URL = StartPage.url, initialFrame: NSRect, delegate: BrowserEngineDelegate) {
         self.delegate = delegate
-        self.cefView = CEFBrowserView(initialURL: initialURL.absoluteString, delegate: nil)
+        self.cefView = CEFBrowserView(initialURL: initialURL.absoluteString, initialFrame: initialFrame, delegate: nil)
         super.init()
         self.cefView.delegate = self
+        if cefView.browserID > 0 {
+            cefBrowserDidCreate(cefView.browserID)
+        }
     }
 
     deinit {
@@ -24,6 +27,7 @@ final class ChromiumEngineView: NSObject, BrowserEngineView, CEFBrowserViewDeleg
     }
 
     var hostView: NSView { cefView }
+    var managedWindow: NSWindow? { cefView.nativeWindow }
 
     var url: URL? {
         cefView.currentURLString.flatMap(URL.init(string:))
@@ -155,6 +159,14 @@ final class ChromiumEngineView: NSObject, BrowserEngineView, CEFBrowserViewDeleg
         cefView.inspectElement()
     }
 
+    func setFloating(_ floating: Bool) {
+        cefView.setAlwaysOnTop(floating)
+    }
+
+    func setWindowTitle(_ title: String) {
+        cefView.setWindowTitle(title)
+    }
+
     func close() {
         if let id = registeredBrowserID {
             ChromiumRuntime.shared.unregister(browserID: id)
@@ -207,6 +219,14 @@ final class ChromiumEngineView: NSObject, BrowserEngineView, CEFBrowserViewDeleg
             registeredBrowserID = browserID
             ChromiumRuntime.shared.register(view: self, browserID: browserID)
         }
+    }
+
+    func cefBrowserDidCreateWindow(_ window: NSWindow) {
+        delegate?.engineDidCreateManagedWindow(window)
+    }
+
+    func cefBrowserDidCloseWindow() {
+        delegate?.engineDidCloseManagedWindow()
     }
 
     func cefBrowserDidUpdateTitle(_ title: String) {

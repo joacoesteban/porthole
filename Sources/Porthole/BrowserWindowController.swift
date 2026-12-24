@@ -8,40 +8,68 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
     private(set) var isFloating = false
     private(set) var isMobileUserAgent = false
     private(set) var isOutlinesEnabled = false
+    private var isSwitchingEngine = false
     var onClose: ((BrowserWindowController) -> Void)?
 
     var engine: BrowserEngine {
         engineView.engine
     }
 
-    init(initialURL: URL?, engine: BrowserEngine = .webkit, makeEngine: (BrowserEngine, BrowserEngineDelegate) -> BrowserEngineView = { _, delegate in WebKitEngineView(delegate: delegate) }) {
-        let rect = NSRect(x: 0, y: 0, width: 1200, height: 800)
+    static func defaultWindowFrame() -> NSRect {
+        let probe = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: true
+        )
+        if !probe.setFrameUsingName("PortholeMainWindow") {
+            probe.center()
+        }
+        return probe.frame
+    }
+
+    private static func makeWebKitWindow(frame: NSRect, title: String) -> NSWindow {
         let window = NSWindow(
-            contentRect: rect,
+            contentRect: frame,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        window.title = initialURL?.absoluteString ?? "Porthole"
+        window.setFrame(frame, display: false)
+        window.title = title
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        if !window.setFrameUsingName("PortholeMainWindow") {
-            window.center()
-        }
         window.setFrameAutosaveName("PortholeMainWindow")
+        return window
+    }
 
-        super.init(window: window)
+    init(
+        initialURL: URL?,
+        engine: BrowserEngine = .webkit,
+        initialFrame: NSRect? = nil,
+        makeEngine: (BrowserEngine, URL, NSRect, BrowserEngineDelegate) -> BrowserEngineView
+    ) {
+        let frame = initialFrame ?? Self.defaultWindowFrame()
+        let startURL = initialURL ?? StartPage.url
 
-        window.delegate = self
+        super.init(window: nil)
 
-        let view = makeEngine(engine, self)
+        let view = makeEngine(engine, startURL, frame, self)
         self.engineView = view
-        window.contentView = view.hostView
 
-        if let url = initialURL {
-            load(url: url)
+        if let managed = view.managedWindow {
+            self.window = managed
+            setWindowTitle(initialURL?.absoluteString ?? "Porthole")
         } else {
-            showStartPage()
+            let win = Self.makeWebKitWindow(frame: frame, title: initialURL?.absoluteString ?? "Porthole")
+            win.delegate = self
+            win.contentView = view.hostView
+            self.window = win
+            if let url = initialURL {
+                load(url: url)
+            } else {
+                showStartPage()
+            }
         }
     }
 
@@ -55,30 +83,81 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
         engineView?.close()
     }
 
-    func replaceEngine(with newView: BrowserEngineView) {
+    func replaceEngine(with makeNew: (URL, NSRect, BrowserEngineDelegate) -> BrowserEngineView) {
         let targetURL = currentPageURL
+        let frame = window?.frame ?? Self.defaultWindowFrame()
         let zoom = engineView.pageZoom
+
+        isSwitchingEngine = true
+        defer { isSwitchingEngine = false }
+
         cancelStartPageFetches()
-        engineView.close()
+        let oldView = engineView!
+        let oldWindow = window
+        let oldWasManaged = oldView.managedWindow != nil
 
+        let newView = makeNew(targetURL ?? StartPage.url, frame, self)
         engineView = newView
-        window?.contentView = newView.hostView
 
-        if !isJavaScriptEnabled {
-            newView.setJavaScriptEnabled(false)
-        }
-        if isMobileUserAgent {
-            newView.setMobileUserAgent(Self.mobileUserAgent)
-        }
-        if abs(zoom - 1.0) > 0.001 {
-            newView.pageZoom = zoom
-        }
+        if let managed = newView.managedWindow {
+            self.window = managed
+            setWindowTitle(targetURL?.absoluteString ?? "Porthole")
+            if isFloating {
+                newView.setFloating(true)
+            }
+            if !isJavaScriptEnabled {
+                newView.setJavaScriptEnabled(false)
+            }
+            if isMobileUserAgent {
+                newView.setMobileUserAgent(Self.mobileUserAgent)
+            }
+            if abs(zoom - 1.0) > 0.001 {
+                newView.pageZoom = zoom
+            }
+            managed.makeKeyAndOrderFront(nil)
 
-        if let url = targetURL {
-            load(url: url)
+            oldView.close()
+            if !oldWasManaged {
+                oldWindow?.delegate = nil
+                oldWindow?.close()
+            }
         } else {
-            showStartPage()
+            let win = Self.makeWebKitWindow(frame: frame, title: targetURL?.absoluteString ?? "Porthole")
+            win.delegate = self
+            win.contentView = newView.hostView
+            if isFloating {
+                win.level = .floating
+            }
+            self.window = win
+
+            if !isJavaScriptEnabled {
+                newView.setJavaScriptEnabled(false)
+            }
+            if isMobileUserAgent {
+                newView.setMobileUserAgent(Self.mobileUserAgent)
+            }
+            if abs(zoom - 1.0) > 0.001 {
+                newView.pageZoom = zoom
+            }
+
+            if let url = targetURL {
+                load(url: url)
+            } else {
+                showStartPage()
+            }
+            win.makeKeyAndOrderFront(nil)
+
+            oldView.close()
+            if !oldWasManaged {
+                oldWindow?.delegate = nil
+                oldWindow?.close()
+            }
         }
+    }
+
+    private func setWindowTitle(_ title: String) {
+        engineView.setWindowTitle(title)
+        window?.title = title
     }
 
     private func cancelStartPageFetches() {
@@ -172,7 +251,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
 
     func load(url: URL) {
         cancelStartPageFetches()
-        window?.title = url.absoluteString
+        setWindowTitle(url.absoluteString)
         engineView.load(url)
     }
 
@@ -208,6 +287,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
 
     func toggleFloating() {
         isFloating.toggle()
+        engineView.setFloating(isFloating)
         window?.level = isFloating ? .floating : .normal
     }
 
@@ -317,14 +397,25 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
     }
 
     func windowWillClose(_ notification: Notification) {
+        guard !isSwitchingEngine else { return }
         cancelStartPageFetches()
         engineView.close()
         onClose?(self)
     }
 
+    func engineDidCreateManagedWindow(_ window: NSWindow) {
+        self.window = window
+    }
+
+    func engineDidCloseManagedWindow() {
+        guard !isSwitchingEngine else { return }
+        cancelStartPageFetches()
+        onClose?(self)
+    }
+
     func engineDidUpdateTitle(_ title: String) {
         guard !title.isEmpty else { return }
-        window?.title = title
+        setWindowTitle(title)
     }
 
     func engineDidCommitNavigation(url: URL?) {
@@ -335,7 +426,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, Brows
 
     func engineDidFinishNavigation(url: URL?) {
         if url?.scheme == "porthole" {
-            window?.title = "Porthole"
+            setWindowTitle("Porthole")
         } else if isOutlinesEnabled {
             applyOutlines()
         }

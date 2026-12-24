@@ -28,6 +28,8 @@ enum BrowserEngine: String {
 }
 
 protocol BrowserEngineDelegate: AnyObject {
+    func engineDidCreateManagedWindow(_ window: NSWindow)
+    func engineDidCloseManagedWindow()
     func engineDidUpdateTitle(_ title: String)
     func engineDidCommitNavigation(url: URL?)
     func engineDidFinishNavigation(url: URL?)
@@ -43,6 +45,7 @@ protocol BrowserEngineDelegate: AnyObject {
 protocol BrowserEngineView: AnyObject {
     var engine: BrowserEngine { get }
     var hostView: NSView { get }
+    var managedWindow: NSWindow? { get }
     var url: URL? { get }
     var title: String? { get }
     var isStartPage: Bool { get }
@@ -65,11 +68,16 @@ protocol BrowserEngineView: AnyObject {
     func clearFind()
     func toggleInspector()
     func toggleElementSelection()
+    func setFloating(_ floating: Bool)
+    func setWindowTitle(_ title: String)
     func close()
 }
 
 extension BrowserEngineView {
+    var managedWindow: NSWindow? { nil }
     var isStartPage: Bool {
         url?.scheme == "porthole"
     }
+    func setFloating(_ floating: Bool) {}
+    func setWindowTitle(_ title: String) {}
 }

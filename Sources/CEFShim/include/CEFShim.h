@@ -42,6 +42,8 @@ typedef NSArray<CEFContextMenuPort *> * _Nonnull (^CEFPortsProvider)(void);
 
 @protocol CEFBrowserViewDelegate <NSObject>
 - (void)cefBrowserDidCreate:(NSInteger)browserID;
+- (void)cefBrowserDidCreateWindow:(NSWindow *)window;
+- (void)cefBrowserDidCloseWindow;
 - (void)cefBrowserDidUpdateTitle:(NSString *)title;
 - (void)cefBrowserDidUpdateURL:(NSString *)url;
 - (void)cefBrowserDidStartLoad:(NSString *)url;
@@ -58,14 +60,19 @@ typedef NSArray<CEFContextMenuPort *> * _Nonnull (^CEFPortsProvider)(void);
 
 @property (nonatomic, weak, nullable) id<CEFBrowserViewDelegate> delegate;
 @property (nonatomic, readonly) NSInteger browserID;
+@property (nonatomic, readonly, nullable) NSWindow *nativeWindow;
 @property (nonatomic, readonly, copy, nullable) NSString *currentURLString;
 @property (nonatomic, readonly, copy, nullable) NSString *currentTitle;
 @property (nonatomic, readonly) BOOL canGoBack;
 @property (nonatomic, readonly) BOOL canGoForward;
 @property (nonatomic, assign) CGFloat zoomFactor;
 
-- (instancetype)initWithInitialURL:(NSString *)urlString delegate:(nullable id<CEFBrowserViewDelegate>)delegate;
+- (instancetype)initWithInitialURL:(NSString *)urlString
+                      initialFrame:(NSRect)initialFrame
+                          delegate:(nullable id<CEFBrowserViewDelegate>)delegate;
 
+- (void)setAlwaysOnTop:(BOOL)onTop;
+- (void)setWindowTitle:(NSString *)title;
 - (void)loadURLString:(NSString *)urlString;
 - (void)reload;
 - (void)reloadIgnoreCache;

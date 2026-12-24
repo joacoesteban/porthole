@@ -146,25 +146,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
     }
 
-    private func makeEngineView(engine: BrowserEngine, initialURL: URL?, delegate: BrowserEngineDelegate) -> BrowserEngineView {
+    private func makeEngineView(engine: BrowserEngine, initialURL: URL, initialFrame: NSRect, delegate: BrowserEngineDelegate) -> BrowserEngineView {
         switch engine {
         case .webkit:
             return WebKitEngineView(delegate: delegate)
         case .chromium:
-            return ChromiumEngineView(initialURL: initialURL ?? StartPage.url, delegate: delegate)
+            return ChromiumEngineView(initialURL: initialURL, initialFrame: initialFrame, delegate: delegate)
         }
     }
 
     @discardableResult
     private func openWindow(url: URL?, engine requested: BrowserEngine? = nil) -> BrowserWindowController {
         let engine = resolveLaunchEngine(requested)
-        let controller = BrowserWindowController(initialURL: url, engine: engine) { [weak self] resolved, delegate in
-            self?.makeEngineView(engine: resolved, initialURL: url, delegate: delegate)
-                ?? WebKitEngineView(delegate: delegate)
+        var initialFrame = BrowserWindowController.defaultWindowFrame()
+        if let lastWindow = controllers.last?.window {
+            initialFrame.origin.x = lastWindow.frame.origin.x + 24
+            initialFrame.origin.y = lastWindow.frame.origin.y - 24
         }
-        if let lastWindow = controllers.last?.window, let newWindow = controller.window {
-            let origin = lastWindow.cascadeTopLeft(from: NSPoint(x: lastWindow.frame.minX + 24, y: lastWindow.frame.maxY - 24))
-            newWindow.setFrameTopLeftPoint(origin)
+        let controller = BrowserWindowController(initialURL: url, engine: engine, initialFrame: initialFrame) { [weak self] resolved, startURL, frame, delegate in
+            self?.makeEngineView(engine: resolved, initialURL: startURL, initialFrame: frame, delegate: delegate)
+                ?? WebKitEngineView(delegate: delegate)
         }
         controller.onClose = { [weak self] closed in
             self?.controllers.removeAll { $0 === closed }
@@ -247,12 +248,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
         switch target {
         case .webkit:
-            controller.replaceEngine(with: WebKitEngineView(delegate: controller))
+            controller.replaceEngine { _, _, delegate in
+                WebKitEngineView(delegate: delegate)
+            }
         case .chromium:
             ensureChromiumReady(in: controller.window) { [weak controller] in
                 guard let controller = controller else { return }
-                let next = ChromiumEngineView(initialURL: controller.currentPageURL ?? StartPage.url, delegate: controller)
-                controller.replaceEngine(with: next)
+                controller.replaceEngine { url, frame, delegate in
+                    ChromiumEngineView(initialURL: url, initialFrame: frame, delegate: delegate)
+                }
             }
         }
     }
@@ -296,7 +300,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             guard response == .alertFirstButtonReturn, let self = self else { return }
             BrowserEngine.defaultEngine = .webkit
             for controller in self.controllers where controller.engine == .chromium {
-                controller.replaceEngine(with: WebKitEngineView(delegate: controller))
+                controller.replaceEngine { _, _, delegate in
+                    WebKitEngineView(delegate: delegate)
+                }
             }
             do {
                 try ChromiumRuntime.shared.uninstall()

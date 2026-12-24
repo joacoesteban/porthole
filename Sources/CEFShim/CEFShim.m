@@ -28,6 +28,10 @@
 #import "include/capi/cef_response_capi.h"
 #import "include/capi/cef_scheme_capi.h"
 #import "include/capi/cef_values_capi.h"
+#import "include/capi/views/cef_browser_view_capi.h"
+#import "include/capi/views/cef_browser_view_delegate_capi.h"
+#import "include/capi/views/cef_window_capi.h"
+#import "include/capi/views/cef_window_delegate_capi.h"
 
 #define CEF_ADD_REF(obj) do { if (obj) { cef_base_ref_counted_t *_b = (cef_base_ref_counted_t *)(obj); _b->add_ref(_b); } } while (0)
 #define CEF_RELEASE(obj) do { if (obj) { cef_base_ref_counted_t *_b = (cef_base_ref_counted_t *)(obj); _b->release(_b); } } while (0)
@@ -45,12 +49,13 @@ typedef struct {
     int (*initialize)(const cef_main_args_t *args, const cef_settings_t *settings, cef_app_t *application, void *windows_sandbox_info);
     void (*shutdown)(void);
     void (*do_message_loop_work)(void);
-    int (*browser_host_create_browser)(const cef_window_info_t *windowInfo,
-                                       cef_client_t *client,
-                                       const cef_string_t *url,
-                                       const cef_browser_settings_t *settings,
-                                       cef_dictionary_value_t *extra_info,
-                                       cef_request_context_t *request_context);
+    cef_browser_view_t *(*browser_view_create)(cef_client_t *client,
+                                               const cef_string_t *url,
+                                               const cef_browser_settings_t *settings,
+                                               cef_dictionary_value_t *extra_info,
+                                               cef_request_context_t *request_context,
+                                               cef_browser_view_delegate_t *delegate);
+    cef_window_t *(*window_create_top_level)(cef_window_delegate_t *delegate);
     int (*register_scheme_handler_factory)(const cef_string_t *scheme_name,
                                            const cef_string_t *domain_name,
                                            cef_scheme_handler_factory_t *factory);
@@ -100,7 +105,8 @@ static BOOL load_cef_symbols(const char *dylibPath, NSError **error) {
     LOAD_SYM(initialize, cef_initialize);
     LOAD_SYM(shutdown, cef_shutdown);
     LOAD_SYM(do_message_loop_work, cef_do_message_loop_work);
-    LOAD_SYM(browser_host_create_browser, cef_browser_host_create_browser);
+    LOAD_SYM(browser_view_create, cef_browser_view_create);
+    LOAD_SYM(window_create_top_level, cef_window_create_top_level);
     LOAD_SYM(register_scheme_handler_factory, cef_register_scheme_handler_factory);
     LOAD_SYM(cookie_manager_get_global_manager, cef_cookie_manager_get_global_manager);
     LOAD_SYM(parse_json_buffer, cef_parse_json_buffer);
@@ -164,6 +170,14 @@ static NSString *ns_string_from_userfree(cef_string_userfree_t str) {
     return result;
 }
 
+@interface CEFManager ()
+- (void)schedulePumpWorkAfterDelayMs:(int64_t)delayMs;
+- (void)registerSchemeHandlerFactory;
+- (void)didCreateBrowserView:(CEFBrowserView *)view;
+- (void)didCloseBrowserView:(CEFBrowserView *)view;
+- (BOOL)isManagedChromeWindow:(NSWindow *)window;
+@end
+
 @interface PortholeApplication () <CefAppProtocol>
 @end
 
@@ -183,6 +197,14 @@ static NSString *ns_string_from_userfree(cef_string_userfree_t str) {
     BOOL wasHandling = _handlingSendEvent;
     _handlingSendEvent = YES;
     @try {
+        if (event.type == NSEventTypeKeyDown && (event.modifierFlags & NSEventModifierFlagCommand)) {
+            NSWindow *keyWin = self.keyWindow;
+            if (keyWin && keyWin.attachedSheet == nil && [CEFManager.shared isManagedChromeWindow:keyWin]) {
+                if ([self.mainMenu performKeyEquivalent:event]) {
+                    return;
+                }
+            }
+        }
         [super sendEvent:event];
     } @finally {
         _handlingSendEvent = wasHandling;
@@ -238,22 +260,19 @@ static int CEF_CALLBACK Prefix##_has_at_least_one_ref(cef_base_ref_counted_t *ba
 }
 
 #define INIT_BASE(obj, CefStruct, Prefix) do { \
-    (obj)->cef.base.size = sizeof(CefStruct); \
-    (obj)->cef.base.add_ref = Prefix##_add_ref; \
-    (obj)->cef.base.release = Prefix##_release; \
-    (obj)->cef.base.has_one_ref = Prefix##_has_one_ref; \
-    (obj)->cef.base.has_at_least_one_ref = Prefix##_has_at_least_one_ref; \
+    cef_base_ref_counted_t *_b = (cef_base_ref_counted_t *)&(obj)->cef; \
+    _b->size = sizeof(CefStruct); \
+    _b->add_ref = Prefix##_add_ref; \
+    _b->release = Prefix##_release; \
+    _b->has_one_ref = Prefix##_has_one_ref; \
+    _b->has_at_least_one_ref = Prefix##_has_at_least_one_ref; \
     atomic_init(&(obj)->ref_count, 1); \
 } while (0)
 
-@interface CEFManager ()
-- (void)schedulePumpWorkAfterDelayMs:(int64_t)delayMs;
-- (void)registerSchemeHandlerFactory;
-- (void)didCreateBrowserView:(CEFBrowserView *)view;
-- (void)didCloseBrowserView:(CEFBrowserView *)view;
-@end
-
 @interface CEFBrowserView ()
+- (void)handleWindowCreated:(cef_window_t *)window;
+- (void)handleWindowDestroyed;
+- (cef_rect_t)initialCEFWindowBounds;
 - (void)handleAfterCreated:(cef_browser_t *)browser;
 - (void)handleBeforeClose:(cef_browser_t *)browser;
 - (void)handleTitleChange:(NSString *)title;
@@ -533,6 +552,18 @@ typedef struct {
     PortholeContextMenuHandler *context_menu;
 } PortholeClient;
 
+typedef struct {
+    cef_browser_view_delegate_t cef;
+    atomic_int ref_count;
+    __weak CEFBrowserView *owner;
+} PortholeBrowserViewDelegate;
+
+typedef struct {
+    cef_window_delegate_t cef;
+    atomic_int ref_count;
+    __weak CEFBrowserView *owner;
+} PortholeWindowDelegate;
+
 static void ls_destroy(PortholeLifeSpanHandler *s) { s->owner = nil; }
 DEFINE_REFCOUNT(ls, PortholeLifeSpanHandler, ls_destroy)
 
@@ -560,6 +591,74 @@ static void client_destroy(PortholeClient *s) {
     CEF_RELEASE(s->context_menu);
 }
 DEFINE_REFCOUNT(client, PortholeClient, client_destroy)
+
+static void bvd_destroy(PortholeBrowserViewDelegate *s) { s->owner = nil; }
+DEFINE_REFCOUNT(bvd, PortholeBrowserViewDelegate, bvd_destroy)
+
+static void wd_destroy(PortholeWindowDelegate *s) { s->owner = nil; }
+DEFINE_REFCOUNT(wd, PortholeWindowDelegate, wd_destroy)
+
+static cef_chrome_toolbar_type_t CEF_CALLBACK bvd_get_chrome_toolbar_type(cef_browser_view_delegate_t *self,
+                                                                          cef_browser_view_t *browser_view) {
+    CEF_RELEASE(browser_view);
+    return CEF_CTT_NONE;
+}
+
+static cef_runtime_style_t CEF_CALLBACK bvd_get_browser_runtime_style(cef_browser_view_delegate_t *self) {
+    return CEF_RUNTIME_STYLE_CHROME;
+}
+
+static void CEF_CALLBACK wd_on_window_created(cef_window_delegate_t *base, cef_window_t *window) {
+    PortholeWindowDelegate *self = (PortholeWindowDelegate *)base;
+    CEFBrowserView *owner = self->owner;
+    if (owner) {
+        [owner handleWindowCreated:window];
+    } else {
+        CEF_RELEASE(window);
+    }
+}
+
+static void CEF_CALLBACK wd_on_window_destroyed(cef_window_delegate_t *base, cef_window_t *window) {
+    PortholeWindowDelegate *self = (PortholeWindowDelegate *)base;
+    CEF_RELEASE(window);
+    CEFBrowserView *owner = self->owner;
+    [owner handleWindowDestroyed];
+}
+
+static cef_rect_t CEF_CALLBACK wd_get_initial_bounds(cef_window_delegate_t *base, cef_window_t *window) {
+    PortholeWindowDelegate *self = (PortholeWindowDelegate *)base;
+    CEF_RELEASE(window);
+    CEFBrowserView *owner = self->owner;
+    if (owner) {
+        return [owner initialCEFWindowBounds];
+    }
+    cef_rect_t fallback = { .x = 120, .y = 120, .width = 1200, .height = 800 };
+    return fallback;
+}
+
+static int CEF_CALLBACK wd_can_resize(cef_window_delegate_t *self, cef_window_t *window) {
+    CEF_RELEASE(window);
+    return 1;
+}
+
+static int CEF_CALLBACK wd_can_maximize(cef_window_delegate_t *self, cef_window_t *window) {
+    CEF_RELEASE(window);
+    return 1;
+}
+
+static int CEF_CALLBACK wd_can_minimize(cef_window_delegate_t *self, cef_window_t *window) {
+    CEF_RELEASE(window);
+    return 1;
+}
+
+static int CEF_CALLBACK wd_can_close(cef_window_delegate_t *self, cef_window_t *window) {
+    CEF_RELEASE(window);
+    return 1;
+}
+
+static cef_runtime_style_t CEF_CALLBACK wd_get_window_runtime_style(cef_window_delegate_t *self) {
+    return CEF_RUNTIME_STYLE_CHROME;
+}
 
 static int CEF_CALLBACK ls_on_before_popup(cef_life_span_handler_t *base,
                                            cef_browser_t *browser,
@@ -914,6 +1013,8 @@ static PortholeClient *create_porthole_client(CEFBrowserView *owner) {
     }
     cef_main_args_t mainArgs = { .argc = argc, .argv = argv };
 
+    NSMenu *savedMainMenu = NSApp.mainMenu;
+
     CEF_ADD_REF(app);
     int ok = g_cef.initialize(&mainArgs, &settings, &app->cef, NULL);
 
@@ -926,6 +1027,10 @@ static PortholeClient *create_porthole_client(CEFBrowserView *owner) {
     cef_string_free_local(&settings.root_cache_path);
     cef_string_free_local(&settings.cache_path);
     cef_string_free_local(&settings.main_bundle_path);
+
+    if (savedMainMenu && NSApp.mainMenu != savedMainMenu) {
+        NSApp.mainMenu = savedMainMenu;
+    }
 
     if (!ok) {
         CEF_RELEASE(_app);
@@ -1007,6 +1112,15 @@ static PortholeClient *create_porthole_client(CEFBrowserView *owner) {
     [_activeBrowsers removeObject:view];
 }
 
+- (BOOL)isManagedChromeWindow:(NSWindow *)window {
+    for (CEFBrowserView *view in _activeBrowsers) {
+        if (view.nativeWindow == window) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 - (void)shutdown {
     if (!_initialized || _shuttingDown) {
         return;
@@ -1041,6 +1155,10 @@ static PortholeClient *create_porthole_client(CEFBrowserView *owner) {
 
 @implementation CEFBrowserView {
     cef_browser_t *_browser;
+    cef_browser_view_t *_browserView;
+    cef_window_t *_cefWindow;
+    __weak NSWindow *_nativeWindow;
+    NSRect _initialFrame;
     BOOL _created;
     BOOL _closing;
     NSString *_initialURL;
@@ -1053,10 +1171,13 @@ static PortholeClient *create_porthole_client(CEFBrowserView *owner) {
     NSMutableDictionary<NSNumber *, NSNumber *> *_contextMenuPortMap;
 }
 
-- (instancetype)initWithInitialURL:(NSString *)urlString delegate:(id<CEFBrowserViewDelegate>)delegate {
-    self = [super initWithFrame:NSMakeRect(0, 0, 1200, 800)];
+- (instancetype)initWithInitialURL:(NSString *)urlString
+                      initialFrame:(NSRect)initialFrame
+                          delegate:(id<CEFBrowserViewDelegate>)delegate {
+    self = [super initWithFrame:NSMakeRect(0, 0, initialFrame.size.width, initialFrame.size.height)];
     if (self) {
         _delegate = delegate;
+        _initialFrame = initialFrame;
         _initialURL = [urlString copy];
         _pendingURL = nil;
         _currentURLString = [urlString copy];
@@ -1064,73 +1185,116 @@ static PortholeClient *create_porthole_client(CEFBrowserView *owner) {
         _pendingScripts = [NSMutableArray array];
         _pendingCDP = [NSMutableArray array];
         _contextMenuPortMap = [NSMutableDictionary dictionary];
-        self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        [self createBrowserWithURL:urlString];
+        [self createChromeWindowWithURL:urlString];
     }
     return self;
 }
 
-- (void)deinitBrowserRef {
+- (void)deinitCEFRefs {
     if (_browser) {
         CEF_RELEASE(_browser);
         _browser = NULL;
     }
+    if (_browserView) {
+        CEF_RELEASE(_browserView);
+        _browserView = NULL;
+    }
+    if (_cefWindow) {
+        CEF_RELEASE(_cefWindow);
+        _cefWindow = NULL;
+    }
 }
 
 - (void)dealloc {
-    [self deinitBrowserRef];
+    [self deinitCEFRefs];
 }
 
-- (void)createBrowserWithURL:(NSString *)urlString {
-    cef_window_info_t windowInfo = {};
-    windowInfo.size = sizeof(cef_window_info_t);
-    windowInfo.parent_view = CAST_NSVIEW_TO_CEF_WINDOW_HANDLE(self);
-    windowInfo.bounds.x = 0;
-    windowInfo.bounds.y = 0;
-    windowInfo.bounds.width = (int)MAX(1, self.bounds.size.width);
-    windowInfo.bounds.height = (int)MAX(1, self.bounds.size.height);
-    windowInfo.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
+- (NSWindow *)nativeWindow {
+    return _nativeWindow;
+}
+
+- (cef_rect_t)initialCEFWindowBounds {
+    CGFloat primaryHeight = NSScreen.screens.firstObject ? NSScreen.screens.firstObject.frame.size.height : 900.0;
+    cef_rect_t rect;
+    rect.x = (int)llround(_initialFrame.origin.x);
+    rect.y = (int)llround(primaryHeight - (_initialFrame.origin.y + _initialFrame.size.height));
+    rect.width = (int)MAX(200, llround(_initialFrame.size.width));
+    rect.height = (int)MAX(200, llround(_initialFrame.size.height));
+    return rect;
+}
+
+- (void)createChromeWindowWithURL:(NSString *)urlString {
+    NSMenu *savedMainMenu = NSApp.mainMenu;
 
     cef_browser_settings_t settings = {};
     settings.size = sizeof(cef_browser_settings_t);
 
     PortholeClient *client = create_porthole_client(self);
+
+    PortholeBrowserViewDelegate *bvDelegate = calloc(1, sizeof(PortholeBrowserViewDelegate));
+    INIT_BASE(bvDelegate, cef_browser_view_delegate_t, bvd);
+    bvDelegate->owner = self;
+    bvDelegate->cef.get_chrome_toolbar_type = bvd_get_chrome_toolbar_type;
+    bvDelegate->cef.get_browser_runtime_style = bvd_get_browser_runtime_style;
+
     cef_string_t url = cef_string_from_ns(urlString ?: @"about:blank");
-    g_cef.browser_host_create_browser(&windowInfo, &client->cef, &url, &settings, NULL, NULL);
+    _browserView = g_cef.browser_view_create(&client->cef, &url, &settings, NULL, NULL, &bvDelegate->cef);
     cef_string_free_local(&url);
+
+    PortholeWindowDelegate *winDelegate = calloc(1, sizeof(PortholeWindowDelegate));
+    INIT_BASE(winDelegate, cef_window_delegate_t, wd);
+    winDelegate->owner = self;
+    winDelegate->cef.on_window_created = wd_on_window_created;
+    winDelegate->cef.on_window_destroyed = wd_on_window_destroyed;
+    winDelegate->cef.get_initial_bounds = wd_get_initial_bounds;
+    winDelegate->cef.can_resize = wd_can_resize;
+    winDelegate->cef.can_maximize = wd_can_maximize;
+    winDelegate->cef.can_minimize = wd_can_minimize;
+    winDelegate->cef.can_close = wd_can_close;
+    winDelegate->cef.get_window_runtime_style = wd_get_window_runtime_style;
+
+    cef_window_t *created = g_cef.window_create_top_level(&winDelegate->cef);
+    CEF_RELEASE(created);
+
+    if (savedMainMenu && NSApp.mainMenu != savedMainMenu) {
+        NSApp.mainMenu = savedMainMenu;
+    }
 }
 
-- (NSView *)nativeBrowserNSView {
-    if (!_browser) {
-        return nil;
+- (void)handleWindowCreated:(cef_window_t *)window {
+    _cefWindow = window; // takes ownership of CEF's transferred ref
+    if (_browserView) {
+        CEF_ADD_REF(_browserView);
+        window->base.add_child_view(&window->base, &_browserView->base);
     }
-    cef_browser_host_t *host = _browser->get_host(_browser);
-    if (!host) {
-        return nil;
-    }
-    cef_window_handle_t handle = host->get_window_handle(host);
-    CEF_RELEASE(host);
-    return handle ? CAST_CEF_WINDOW_HANDLE_TO_NSVIEW(handle) : nil;
-}
+    window->show(window);
 
-- (void)syncNativeViewFrame {
-    NSView *nativeView = [self nativeBrowserNSView];
-    if (nativeView) {
-        nativeView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-        if (!NSEqualRects(nativeView.frame, self.bounds)) {
-            nativeView.frame = self.bounds;
+    cef_window_handle_t handle = window->get_window_handle(window);
+    if (handle) {
+        id obj = (__bridge id)handle;
+        NSWindow *nsWin = [obj isKindOfClass:[NSWindow class]] ? (NSWindow *)obj : ([obj isKindOfClass:[NSView class]] ? [(NSView *)obj window] : nil);
+        if (nsWin) {
+            _nativeWindow = nsWin;
+            nsWin.titleVisibility = NSWindowTitleHidden;
+            nsWin.titlebarAppearsTransparent = YES;
+            [self.delegate cefBrowserDidCreateWindow:nsWin];
         }
     }
 }
 
-- (void)setFrameSize:(NSSize)newSize {
-    [super setFrameSize:newSize];
-    [self syncNativeViewFrame];
-}
-
-- (void)layout {
-    [super layout];
-    [self syncNativeViewFrame];
+- (void)handleWindowDestroyed {
+    _nativeWindow = nil;
+    if (_cefWindow) {
+        CEF_RELEASE(_cefWindow);
+        _cefWindow = NULL;
+    }
+    if (_browserView) {
+        CEF_RELEASE(_browserView);
+        _browserView = NULL;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self.delegate cefBrowserDidCloseWindow];
+    });
 }
 
 - (void)handleAfterCreated:(cef_browser_t *)browser {
@@ -1149,7 +1313,6 @@ static PortholeClient *create_porthole_client(CEFBrowserView *owner) {
     _browserID = browser->get_identifier(browser);
     [CEFManager.shared didCreateBrowserView:self];
     [self.delegate cefBrowserDidCreate:_browserID];
-    [self syncNativeViewFrame];
 
     if (_pendingURL && ![_pendingURL isEqualToString:_initialURL]) {
         NSString *urlToLoad = _pendingURL;
@@ -1176,7 +1339,10 @@ static PortholeClient *create_porthole_client(CEFBrowserView *owner) {
 
 - (void)handleBeforeClose:(cef_browser_t *)browser {
     [CEFManager.shared didCloseBrowserView:self];
-    [self deinitBrowserRef];
+    if (_browser) {
+        CEF_RELEASE(_browser);
+        _browser = NULL;
+    }
     _created = NO;
 }
 
@@ -1296,6 +1462,26 @@ static PortholeClient *create_porthole_client(CEFBrowserView *owner) {
         return YES;
     }
     return NO;
+}
+
+- (void)setAlwaysOnTop:(BOOL)onTop {
+    if (_cefWindow) {
+        _cefWindow->set_always_on_top(_cefWindow, onTop ? 1 : 0);
+    }
+    if (_nativeWindow) {
+        _nativeWindow.level = onTop ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    }
+}
+
+- (void)setWindowTitle:(NSString *)title {
+    if (_cefWindow) {
+        cef_string_t cefTitle = cef_string_from_ns(title);
+        _cefWindow->set_title(_cefWindow, &cefTitle);
+        cef_string_free_local(&cefTitle);
+    }
+    if (_nativeWindow) {
+        _nativeWindow.title = title;
+    }
 }
 
 - (NSString *)currentURLString {
@@ -1456,11 +1642,7 @@ static PortholeClient *create_porthole_client(CEFBrowserView *owner) {
     cef_window_info_t windowInfo = {};
     windowInfo.size = sizeof(cef_window_info_t);
     windowInfo.window_name = cef_string_from_ns(@"DevTools — Porthole");
-    windowInfo.bounds.x = 120;
-    windowInfo.bounds.y = 120;
-    windowInfo.bounds.width = 960;
-    windowInfo.bounds.height = 700;
-    windowInfo.runtime_style = CEF_RUNTIME_STYLE_DEFAULT;
+    windowInfo.runtime_style = CEF_RUNTIME_STYLE_CHROME;
 
     cef_browser_settings_t settings = {};
     settings.size = sizeof(cef_browser_settings_t);
@@ -1492,11 +1674,14 @@ static PortholeClient *create_porthole_client(CEFBrowserView *owner) {
     if (!_browser) {
         return;
     }
-    NSPoint loc = self.window ? [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil] : NSZeroPoint;
+    NSView *contentView = _nativeWindow.contentView;
     cef_point_t pt = { .x = 0, .y = 0 };
-    if (NSPointInRect(loc, self.bounds)) {
-        pt.x = (int)loc.x;
-        pt.y = (int)(self.bounds.size.height - loc.y);
+    if (_nativeWindow && contentView) {
+        NSPoint loc = [contentView convertPoint:_nativeWindow.mouseLocationOutsideOfEventStream fromView:nil];
+        if (NSPointInRect(loc, contentView.bounds)) {
+            pt.x = (int)loc.x;
+            pt.y = (int)(contentView.bounds.size.height - loc.y);
+        }
     }
     [self showDevToolsAtPoint:&pt];
 }
@@ -1527,6 +1712,10 @@ static PortholeClient *create_porthole_client(CEFBrowserView *owner) {
 
 - (void)closeBrowser {
     _closing = YES;
+    if (_cefWindow) {
+        _cefWindow->close(_cefWindow);
+        return;
+    }
     if (_browser) {
         cef_browser_host_t *host = _browser->get_host(_browser);
         if (host) {
