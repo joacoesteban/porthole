@@ -1,194 +1,75 @@
 import AppKit
-import WebKit
 
-final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
-    private weak var target: WKScriptMessageHandler?
-
-    init(_ target: WKScriptMessageHandler) {
-        self.target = target
-    }
-
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        target?.userContentController(userContentController, didReceive: message)
-    }
-}
-
-final class LocalWebView: WKWebView {
-    var onSelectPort: ((Int) -> Void)?
-    var onOpenURL: (() -> Void)?
-    var onStartPage: (() -> Void)?
-    var onCopyURL: (() -> Void)?
-    var onOpenInBrowser: (() -> Void)?
-
-    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
-        super.willOpenMenu(menu, with: event)
-
-        let portsMenu = NSMenu(title: "Open Ports")
-        populate(portsMenu, with: PortScanner.listeningPorts())
-
-        let portsItem = NSMenuItem(title: "Open Ports", action: nil, keyEquivalent: "")
-        portsItem.submenu = portsMenu
-
-        let openURLItem = NSMenuItem(title: "Open URL…", action: #selector(triggerOpenURL), keyEquivalent: "")
-        openURLItem.target = self
-
-        let startPageItem = NSMenuItem(title: "Start Page", action: #selector(triggerStartPage), keyEquivalent: "")
-        startPageItem.target = self
-
-        menu.addItem(.separator())
-        menu.addItem(portsItem)
-        menu.addItem(openURLItem)
-        menu.addItem(startPageItem)
-
-        if !isStartPage, let current = url, current.absoluteString != "about:blank" {
-            let copyItem = NSMenuItem(title: "Copy URL", action: #selector(triggerCopyURL), keyEquivalent: "")
-            copyItem.target = self
-            let browserItem = NSMenuItem(title: "Open in Default Browser", action: #selector(triggerOpenInBrowser), keyEquivalent: "")
-            browserItem.target = self
-            menu.addItem(copyItem)
-            menu.addItem(browserItem)
-        }
-    }
-
-    func populate(_ menu: NSMenu, with ports: [OpenPort]) {
-        menu.removeAllItems()
-
-        if ports.isEmpty {
-            let empty = NSMenuItem(title: "No listening ports", action: nil, keyEquivalent: "")
-            empty.isEnabled = false
-            menu.addItem(empty)
-            return
-        }
-
-        let activePort = url?.port
-        for entry in ports {
-            let title = "\(entry.port) — \(entry.process)"
-            let item = NSMenuItem(title: title, action: #selector(selectPort(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = entry.port
-            if entry.port == activePort {
-                item.state = .on
-            }
-            menu.addItem(item)
-        }
-    }
-
-    @objc private func selectPort(_ sender: NSMenuItem) {
-        onSelectPort?(sender.tag)
-    }
-
-    @objc private func triggerOpenURL() {
-        onOpenURL?()
-    }
-
-    @objc private func triggerStartPage() {
-        onStartPage?()
-    }
-
-    @objc private func triggerCopyURL() {
-        onCopyURL?()
-    }
-
-    @objc private func triggerOpenInBrowser() {
-        onOpenInBrowser?()
-    }
-
-    var isStartPage: Bool {
-        url?.scheme == "porthole"
-    }
-
-    @discardableResult
-    override func goBack() -> WKNavigation? {
-        if canGoBack {
-            return super.goBack()
-        }
-        if !isStartPage {
-            onStartPage?()
-        }
-        return nil
-    }
-
-    override func goBack(_ sender: Any?) {
-        _ = goBack()
-    }
-}
-
-final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
-    let webView: LocalWebView
-    private let schemeHandler = StartPageSchemeHandler()
-    private var titleObservation: NSKeyValueObservation?
+final class BrowserWindowController: NSWindowController, NSWindowDelegate, BrowserEngineDelegate {
+    private(set) var engineView: BrowserEngineView!
     private var startPageGeneration = 0
     private var startPageProbes: [ProbeHandle] = []
     private(set) var isJavaScriptEnabled = true
     private(set) var isFloating = false
     private(set) var isMobileUserAgent = false
     private(set) var isOutlinesEnabled = false
+    private var isSwitchingEngine = false
     var onClose: ((BrowserWindowController) -> Void)?
 
-    init(initialURL: URL?) {
-        let config = WKWebViewConfiguration()
-        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
-        config.setURLSchemeHandler(schemeHandler, forURLScheme: "porthole")
+    var engine: BrowserEngine {
+        engineView.engine
+    }
 
-        let view = LocalWebView(frame: .zero, configuration: config)
-        self.webView = view
+    static func defaultWindowFrame() -> NSRect {
+        let probe = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: true
+        )
+        if !probe.setFrameUsingName("PortholeMainWindow") {
+            probe.center()
+        }
+        return probe.frame
+    }
 
-        let rect = NSRect(x: 0, y: 0, width: 1200, height: 800)
+    private static func makeWebKitWindow(frame: NSRect, title: String) -> NSWindow {
         let window = NSWindow(
-            contentRect: rect,
+            contentRect: frame,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        window.title = initialURL?.absoluteString ?? "Porthole"
+        window.setFrame(frame, display: false)
+        window.title = title
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        if !window.setFrameUsingName("PortholeMainWindow") {
-            window.center()
-        }
         window.setFrameAutosaveName("PortholeMainWindow")
-        window.contentView = view
+        return window
+    }
 
-        super.init(window: window)
+    init(
+        initialURL: URL?,
+        engine: BrowserEngine = .webkit,
+        initialFrame: NSRect? = nil,
+        makeEngine: (BrowserEngine, URL, NSRect, BrowserEngineDelegate) -> BrowserEngineView
+    ) {
+        let frame = initialFrame ?? Self.defaultWindowFrame()
+        let startURL = initialURL ?? StartPage.url
 
-        window.delegate = self
+        super.init(window: nil)
 
-        let weakHandler = WeakScriptHandler(self)
-        config.userContentController.add(weakHandler, name: "navigate")
-        config.userContentController.add(weakHandler, name: "scan")
+        let view = makeEngine(engine, startURL, frame, self)
+        self.engineView = view
 
-        view.navigationDelegate = self
-        view.uiDelegate = self
-        view.allowsBackForwardNavigationGestures = true
-        view.allowsMagnification = true
-        if #available(macOS 13.3, *) {
-            view.isInspectable = true
-        }
-        view.onSelectPort = { [weak self] port in
-            self?.openPort(port)
-        }
-        view.onOpenURL = { [weak self] in
-            self?.promptForURL()
-        }
-        view.onStartPage = { [weak self] in
-            self?.showStartPage()
-        }
-        view.onCopyURL = { [weak self] in
-            self?.copyCurrentURL()
-        }
-        view.onOpenInBrowser = { [weak self] in
-            self?.openInDefaultBrowser()
-        }
-
-        titleObservation = view.observe(\.title, options: [.new]) { [weak self] webView, _ in
-            guard let title = webView.title, !title.isEmpty else { return }
-            self?.window?.title = title
-        }
-
-        if let url = initialURL {
-            load(url: url)
+        if let managed = view.managedWindow {
+            self.window = managed
+            setWindowTitle(initialURL?.absoluteString ?? "Porthole")
         } else {
-            showStartPage()
+            let win = Self.makeWebKitWindow(frame: frame, title: initialURL?.absoluteString ?? "Porthole")
+            win.delegate = self
+            win.contentView = view.hostView
+            self.window = win
+            if let url = initialURL {
+                load(url: url)
+            } else {
+                showStartPage()
+            }
         }
     }
 
@@ -199,8 +80,84 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
 
     deinit {
         cancelStartPageFetches()
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "navigate")
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "scan")
+        engineView?.close()
+    }
+
+    func replaceEngine(with makeNew: (URL, NSRect, BrowserEngineDelegate) -> BrowserEngineView) {
+        let targetURL = currentPageURL
+        let frame = window?.frame ?? Self.defaultWindowFrame()
+        let zoom = engineView.pageZoom
+
+        isSwitchingEngine = true
+        defer { isSwitchingEngine = false }
+
+        cancelStartPageFetches()
+        let oldView = engineView!
+        let oldWindow = window
+        let oldWasManaged = oldView.managedWindow != nil
+
+        let newView = makeNew(targetURL ?? StartPage.url, frame, self)
+        engineView = newView
+
+        if let managed = newView.managedWindow {
+            self.window = managed
+            setWindowTitle(targetURL?.absoluteString ?? "Porthole")
+            if isFloating {
+                newView.setFloating(true)
+            }
+            if !isJavaScriptEnabled {
+                newView.setJavaScriptEnabled(false)
+            }
+            if isMobileUserAgent {
+                newView.setMobileUserAgent(Self.mobileUserAgent)
+            }
+            if abs(zoom - 1.0) > 0.001 {
+                newView.pageZoom = zoom
+            }
+            managed.makeKeyAndOrderFront(nil)
+
+            oldView.close()
+            if !oldWasManaged {
+                oldWindow?.delegate = nil
+                oldWindow?.close()
+            }
+        } else {
+            let win = Self.makeWebKitWindow(frame: frame, title: targetURL?.absoluteString ?? "Porthole")
+            win.delegate = self
+            win.contentView = newView.hostView
+            if isFloating {
+                win.level = .floating
+            }
+            self.window = win
+
+            if !isJavaScriptEnabled {
+                newView.setJavaScriptEnabled(false)
+            }
+            if isMobileUserAgent {
+                newView.setMobileUserAgent(Self.mobileUserAgent)
+            }
+            if abs(zoom - 1.0) > 0.001 {
+                newView.pageZoom = zoom
+            }
+
+            if let url = targetURL {
+                load(url: url)
+            } else {
+                showStartPage()
+            }
+            win.makeKeyAndOrderFront(nil)
+
+            oldView.close()
+            if !oldWasManaged {
+                oldWindow?.delegate = nil
+                oldWindow?.close()
+            }
+        }
+    }
+
+    private func setWindowTitle(_ title: String) {
+        engineView.setWindowTitle(title)
+        window?.title = title
     }
 
     private func cancelStartPageFetches() {
@@ -211,12 +168,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
     }
 
     private func notifyStartPage(_ event: String, _ payload: [String: Any] = [:]) {
-        webView.callAsyncJavaScript(
-            "window.startPage?.[event](payload)",
-            arguments: ["event": event, "payload": payload],
-            in: nil,
-            in: .page
-        )
+        engineView.callStartPage(event: event, payload: payload)
     }
 
     private func scanServers(refreshingPreviews force: Bool) {
@@ -225,7 +177,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let candidates = PortScanner.listeningPorts()
             DispatchQueue.main.async {
-                guard let self = self, self.startPageGeneration == gen, self.webView.isStartPage else { return }
+                guard let self = self, self.startPageGeneration == gen, self.engineView.isStartPage else { return }
                 self.probe(candidates, generation: gen, refreshingPreviews: force)
             }
         }
@@ -243,7 +195,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
                 DispatchQueue.main.async {
                     guard let self = self,
                           self.startPageGeneration == gen,
-                          self.webView.isStartPage else { return }
+                          self.engineView.isStartPage else { return }
                     if let result = result {
                         self.present(candidate, result, refreshingPreview: force)
                     }
@@ -299,8 +251,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
 
     func load(url: URL) {
         cancelStartPageFetches()
-        window?.title = url.absoluteString
-        webView.load(URLRequest(url: url))
+        setWindowTitle(url.absoluteString)
+        engineView.load(url)
     }
 
     func openPort(_ port: Int) {
@@ -309,34 +261,42 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
     }
 
     func goBack() {
-        webView.goBack()
+        engineView.goBack()
+    }
+
+    func goForward() {
+        engineView.goForward()
+    }
+
+    func reload() {
+        engineView.reload()
+    }
+
+    func reloadFromOrigin() {
+        engineView.reloadFromOrigin()
     }
 
     func showStartPage() {
-        webView.load(URLRequest(url: StartPage.url))
+        engineView.load(StartPage.url)
     }
 
     func toggleJavaScript() {
         isJavaScriptEnabled.toggle()
-        if !webView.isStartPage {
-            webView.reload()
-        }
+        engineView.setJavaScriptEnabled(isJavaScriptEnabled)
     }
 
     func toggleFloating() {
         isFloating.toggle()
+        engineView.setFloating(isFloating)
         window?.level = isFloating ? .floating : .normal
     }
 
-    private static let mobileUserAgent =
+    static let mobileUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
     func toggleMobileUserAgent() {
         isMobileUserAgent.toggle()
-        webView.customUserAgent = isMobileUserAgent ? Self.mobileUserAgent : nil
-        if !webView.isStartPage {
-            webView.reload()
-        }
+        engineView.setMobileUserAgent(isMobileUserAgent ? Self.mobileUserAgent : nil)
     }
 
     func toggleOutlines() {
@@ -345,8 +305,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
     }
 
     private func applyOutlines() {
-        guard !webView.isStartPage else { return }
-        webView.evaluateJavaScript(isOutlinesEnabled ? LayoutOverlay.enableScript : LayoutOverlay.disableScript)
+        guard !engineView.isStartPage else { return }
+        engineView.evaluateJavaScript(isOutlinesEnabled ? LayoutOverlay.enableScript : LayoutOverlay.disableScript)
     }
 
     func resizeViewport(width: CGFloat, height: CGFloat) {
@@ -371,7 +331,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
     }
 
     var currentPageURL: URL? {
-        guard !webView.isStartPage, let url = webView.url, url.absoluteString != "about:blank" else {
+        guard !engineView.isStartPage, let url = engineView.url, url.absoluteString != "about:blank" else {
             return nil
         }
         return url
@@ -390,55 +350,28 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
     }
 
     func clearSiteData(all: Bool = false) {
-        let store = webView.configuration.websiteDataStore
-        let types = WKWebsiteDataStore.allWebsiteDataTypes()
-        let shouldReload = !webView.isStartPage
-
-        if all || currentPageURL?.host == nil {
-            store.removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in
-                if shouldReload {
-                    self?.webView.reloadFromOrigin()
-                }
-            }
+        let shouldReload = !engineView.isStartPage
+        if all {
+            engineView.clearSiteData(host: nil, origin: nil, reload: shouldReload)
             return
         }
-
-        let host = currentPageURL!.host!.lowercased()
-        store.fetchDataRecords(ofTypes: types) { [weak self] records in
-            let matching = records.filter { $0.displayName.lowercased() == host }
-            store.removeData(ofTypes: types, for: matching) {
-                if shouldReload {
-                    self?.webView.reloadFromOrigin()
-                }
+        let pageURL = currentPageURL
+        let origin: String? = pageURL.flatMap { url in
+            guard let scheme = url.scheme, let host = url.host else { return nil }
+            if let port = url.port {
+                return "\(scheme)://\(host):\(port)"
             }
+            return "\(scheme)://\(host)"
         }
-    }
-
-    private var webInspector: NSObject? {
-        webView.responds(to: Selector(("_inspector")))
-            ? webView.value(forKey: "_inspector") as? NSObject
-            : nil
+        engineView.clearSiteData(host: pageURL?.host, origin: origin, reload: shouldReload)
     }
 
     func toggleWebInspector() {
-        guard let inspector = webInspector else { return }
-        let isVisible = (inspector.value(forKey: "isVisible") as? Bool) ?? false
-        let action = Selector((isVisible ? "close" : "show"))
-        if inspector.responds(to: action) {
-            _ = inspector.perform(action)
-        }
+        engineView.toggleInspector()
     }
 
     func toggleElementSelection() {
-        guard let inspector = webInspector else { return }
-        let isVisible = (inspector.value(forKey: "isVisible") as? Bool) ?? false
-        if !isVisible, inspector.responds(to: Selector(("show"))) {
-            _ = inspector.perform(Selector(("show")))
-        }
-        let action = Selector(("toggleElementSelection"))
-        if inspector.responds(to: action) {
-            _ = inspector.perform(action)
-        }
+        engineView.toggleElementSelection()
     }
 
     func promptForURL() {
@@ -450,7 +383,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
 
         let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
         input.placeholderString = "http://localhost:5174 or 5174"
-        if let current = webView.url?.absoluteString, current != "about:blank", !current.hasPrefix("porthole://") {
+        if let current = engineView.url?.absoluteString, current != "about:blank", !current.hasPrefix("porthole://") {
             input.stringValue = current
         }
         alert.accessoryView = input
@@ -463,71 +396,77 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
         }
     }
 
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        switch message.name {
-        case "navigate":
-            if let raw = message.body as? String, let url = parseURL(raw) {
-                load(url: url)
-            }
-        case "scan":
-            guard webView.isStartPage else { return }
-            scanServers(refreshingPreviews: message.body as? Bool ?? false)
-        default:
-            break
-        }
+    func windowWillClose(_ notification: Notification) {
+        guard !isSwitchingEngine else { return }
+        cancelStartPageFetches()
+        engineView.close()
+        onClose?(self)
     }
 
-    func windowWillClose(_ notification: Notification) {
+    func engineDidCreateManagedWindow(_ window: NSWindow) {
+        self.window = window
+    }
+
+    func engineDidCloseManagedWindow() {
+        guard !isSwitchingEngine else { return }
         cancelStartPageFetches()
         onClose?(self)
     }
 
-    func webView(
-        _ webView: WKWebView,
-        decidePolicyFor navigationAction: WKNavigationAction,
-        preferences: WKWebpagePreferences,
-        decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
-    ) {
-        let isStart = navigationAction.request.url?.scheme == "porthole"
-        preferences.allowsContentJavaScript = isStart || isJavaScriptEnabled
-        decisionHandler(.allow, preferences)
+    func engineDidUpdateTitle(_ title: String) {
+        guard !title.isEmpty else { return }
+        setWindowTitle(title)
     }
 
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        if webView.url?.scheme != "porthole" {
+    func engineDidCommitNavigation(url: URL?) {
+        if url?.scheme != "porthole" {
             cancelStartPageFetches()
         }
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if webView.url?.scheme == "porthole" {
-            window?.title = "Porthole"
+    func engineDidFinishNavigation(url: URL?) {
+        if url?.scheme == "porthole" {
+            setWindowTitle("Porthole")
         } else if isOutlinesEnabled {
             applyOutlines()
         }
     }
 
-    func webView(
-        _ webView: WKWebView,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        LocalhostTrust.respond(to: challenge, completionHandler: completionHandler)
-    }
-
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        fputs("Navigation failed: \(error.localizedDescription)\n", stderr)
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        createWebViewWith configuration: WKWebViewConfiguration,
-        for navigationAction: WKNavigationAction,
-        windowFeatures: WKWindowFeatures
-    ) -> WKWebView? {
-        if navigationAction.targetFrame == nil {
-            webView.load(navigationAction.request)
+    func engineDidReceiveScriptMessage(name: String, body: Any) {
+        switch name {
+        case "navigate":
+            if let raw = body as? String, let url = parseURL(raw) {
+                load(url: url)
+            }
+        case "scan":
+            guard engineView.isStartPage else { return }
+            scanServers(refreshingPreviews: body as? Bool ?? false)
+        default:
+            break
         }
-        return nil
+    }
+
+    func engineDidRequestSelectPort(_ port: Int) {
+        openPort(port)
+    }
+
+    func engineDidRequestOpenURL() {
+        promptForURL()
+    }
+
+    func engineDidRequestStartPage() {
+        showStartPage()
+    }
+
+    func engineDidRequestCopyURL() {
+        copyCurrentURL()
+    }
+
+    func engineDidRequestOpenInBrowser() {
+        openInDefaultBrowser()
+    }
+
+    func engineCurrentPageURL() -> URL? {
+        currentPageURL
     }
 }

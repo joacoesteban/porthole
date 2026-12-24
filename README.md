@@ -24,3 +24,4 @@ open -na Porthole --args 5174
 - `Cmd+R` / `Cmd+Shift+R` — Reload / hard reload
 - `Cmd+[` / `Cmd+]` — Back / forward
 - `Cmd+=` / `Cmd+-` / `Cmd+0` — Zoom in / out / reset
+- `Cmd+Shift+E` — Switch browser engine (WebKit / opt-in Chromium)

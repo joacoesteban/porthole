@@ -1,21 +1,26 @@
 import AppKit
+import CEFShim
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     private let initialURL: URL?
+    private let initialEngineOverride: BrowserEngine?
     private var controllers: [BrowserWindowController] = []
     private let portPicker = PortPickerController()
     private let findBar = FindBarController()
+    private let chromiumInstaller = ChromiumInstallController()
     private var didFinishLaunching = false
     private var pendingURLs: [URL] = []
 
-    init(initialURL: URL?) {
+    init(initialURL: URL?, engineOverride: BrowserEngine?) {
         self.initialURL = initialURL
+        self.initialEngineOverride = engineOverride
     }
 
     private static let crossUserPromptKey = "PortholeCrossUserPromptDismissed"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         didFinishLaunching = true
+        ChromiumRuntime.shared.performPendingUninstallIfNeeded()
         setupMenu()
         if !pendingURLs.isEmpty {
             let urls = pendingURLs
@@ -24,10 +29,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 openWindow(url: url)
             }
         } else {
-            openWindow(url: initialURL)
+            openWindow(url: initialURL, engine: initialEngineOverride)
         }
         NSApp.activate(ignoringOtherApps: true)
         promptForCrossUserDiscoveryIfNeeded()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        ChromiumRuntime.shared.shutdown()
+        ChromiumRuntime.shared.performPendingUninstallIfNeeded()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -43,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
 
         for (index, url) in webURLs.enumerated() {
-            if index == 0, let controller = activeController, controller.webView.isStartPage {
+            if index == 0, let controller = activeController, controller.engineView.isStartPage {
                 controller.load(url: url)
                 controller.window?.makeKeyAndOrderFront(nil)
             } else {
@@ -99,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 switch outcome {
                 case .installed:
                     self.controllers
-                        .filter { $0.webView.isStartPage }
+                        .filter { $0.engineView.isStartPage }
                         .forEach { $0.showStartPage() }
                 case .cancelled:
                     break
@@ -125,12 +135,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         return true
     }
 
+    private func resolveLaunchEngine(_ requested: BrowserEngine?) -> BrowserEngine {
+        let target = requested ?? BrowserEngine.defaultEngine
+        guard target == .chromium else { return .webkit }
+        guard ChromiumRuntime.shared.isInstalled else { return .webkit }
+        do {
+            try ChromiumRuntime.shared.ensureInitialized()
+            return .chromium
+        } catch {
+            fputs("Falling back to WebKit: \(error.localizedDescription)\n", stderr)
+            return .webkit
+        }
+    }
+
+    private func makeEngineView(engine: BrowserEngine, initialURL: URL, initialFrame: NSRect, delegate: BrowserEngineDelegate) -> BrowserEngineView {
+        switch engine {
+        case .webkit:
+            return WebKitEngineView(delegate: delegate)
+        case .chromium:
+            return ChromiumEngineView(initialURL: initialURL, initialFrame: initialFrame, delegate: delegate)
+        }
+    }
+
     @discardableResult
-    private func openWindow(url: URL?) -> BrowserWindowController {
-        let controller = BrowserWindowController(initialURL: url)
-        if let lastWindow = controllers.last?.window, let newWindow = controller.window {
-            let origin = lastWindow.cascadeTopLeft(from: NSPoint(x: lastWindow.frame.minX + 24, y: lastWindow.frame.maxY - 24))
-            newWindow.setFrameTopLeftPoint(origin)
+    private func openWindow(url: URL?, engine requested: BrowserEngine? = nil) -> BrowserWindowController {
+        let engine = resolveLaunchEngine(requested)
+        var initialFrame = BrowserWindowController.defaultWindowFrame()
+        if let lastWindow = controllers.last?.window {
+            initialFrame.origin.x = lastWindow.frame.origin.x + 24
+            initialFrame.origin.y = lastWindow.frame.origin.y - 24
+        }
+        let controller = BrowserWindowController(initialURL: url, engine: engine, initialFrame: initialFrame) { [weak self] resolved, startURL, frame, delegate in
+            self?.makeEngineView(engine: resolved, initialURL: startURL, initialFrame: frame, delegate: delegate)
+                ?? WebKitEngineView(delegate: delegate)
         }
         controller.onClose = { [weak self] closed in
             self?.controllers.removeAll { $0 === closed }
@@ -147,6 +184,141 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         return controllers.last
     }
 
+    private func ensureChromiumReady(in window: NSWindow?, onReady: @escaping () -> Void) {
+        if ChromiumRuntime.shared.isInstalled {
+            do {
+                try ChromiumRuntime.shared.ensureInitialized()
+                onReady()
+            } catch {
+                presentChromiumError(title: "Couldn’t Start Chromium", message: error.localizedDescription, in: window)
+            }
+            return
+        }
+
+        guard !ChromiumRuntime.shared.isDownloading else { return }
+
+        let alert = NSAlert()
+        alert.messageText = "Download Chromium Runtime?"
+        alert.informativeText =
+            "Porthole stays WebKit-only by default. Opting into Chromium downloads the arm64 Chromium Embedded Framework (~105 MB download, ~330 MB extracted) into ~/Library/Application Support/Porthole. You can switch back to WebKit or remove it at any time."
+        alert.addButton(withTitle: "Download & Switch")
+        alert.addButton(withTitle: "Cancel")
+
+        let handleChoice: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self = self else { return }
+            self.chromiumInstaller.presentInstall(in: window) { [weak self] result in
+                guard let self = self else { return }
+                switch result {
+                case .success:
+                    do {
+                        try ChromiumRuntime.shared.ensureInitialized()
+                        onReady()
+                    } catch {
+                        self.presentChromiumError(title: "Couldn’t Start Chromium", message: error.localizedDescription, in: window)
+                    }
+                case .failure(let error):
+                    if case ChromiumRuntime.RuntimeError.cancelled = error {
+                        return
+                    }
+                    self.presentChromiumError(title: "Chromium Download Failed", message: error.localizedDescription, in: window)
+                }
+            }
+        }
+
+        if let window = window {
+            alert.beginSheetModal(for: window, completionHandler: handleChoice)
+        } else {
+            handleChoice(alert.runModal())
+        }
+    }
+
+    private func presentChromiumError(title: String, message: String, in window: NSWindow?) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        if let window = window {
+            alert.beginSheetModal(for: window)
+        } else {
+            alert.runModal()
+        }
+    }
+
+    private func switchActiveWindow(to target: BrowserEngine) {
+        let controller = activeController ?? openWindow(url: nil)
+        guard controller.engine != target else { return }
+
+        switch target {
+        case .webkit:
+            controller.replaceEngine { _, _, delegate in
+                WebKitEngineView(delegate: delegate)
+            }
+        case .chromium:
+            ensureChromiumReady(in: controller.window) { [weak controller] in
+                guard let controller = controller else { return }
+                controller.replaceEngine { url, frame, delegate in
+                    ChromiumEngineView(initialURL: url, initialFrame: frame, delegate: delegate)
+                }
+            }
+        }
+    }
+
+    @objc private func selectWebKitEngine() {
+        switchActiveWindow(to: .webkit)
+    }
+
+    @objc private func selectChromiumEngine() {
+        switchActiveWindow(to: .chromium)
+    }
+
+    @objc private func toggleEngine() {
+        let current = activeController?.engine ?? .webkit
+        switchActiveWindow(to: current == .webkit ? .chromium : .webkit)
+    }
+
+    @objc private func toggleDefaultChromium() {
+        if BrowserEngine.defaultEngine == .chromium {
+            BrowserEngine.defaultEngine = .webkit
+            return
+        }
+        ensureChromiumReady(in: activeController?.window) {
+            BrowserEngine.defaultEngine = .chromium
+        }
+    }
+
+    @objc private func removeChromiumRuntime() {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Remove Chromium Runtime?"
+        let detail = ChromiumRuntime.shared.isInitialized
+            ? "Open Chromium windows will switch back to WebKit, and the downloaded Chromium Embedded Framework and profile data will be deleted when Porthole quits."
+            : "Deletes the downloaded Chromium Embedded Framework and profile data from ~/Library/Application Support/Porthole."
+        alert.informativeText = detail
+        alert.addButton(withTitle: "Remove")
+        alert.addButton(withTitle: "Cancel")
+
+        let handleChoice: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self = self else { return }
+            BrowserEngine.defaultEngine = .webkit
+            for controller in self.controllers where controller.engine == .chromium {
+                controller.replaceEngine { _, _, delegate in
+                    WebKitEngineView(delegate: delegate)
+                }
+            }
+            do {
+                _ = try ChromiumRuntime.shared.uninstall()
+            } catch {
+                self.presentChromiumError(title: "Couldn’t Remove Chromium Runtime", message: error.localizedDescription, in: self.activeController?.window)
+            }
+        }
+
+        if let window = activeController?.window {
+            alert.beginSheetModal(for: window, completionHandler: handleChoice)
+        } else {
+            handleChoice(alert.runModal())
+        }
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         let ports = PortScanner.listeningPorts()
         menu.removeAllItems()
@@ -158,7 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return
         }
 
-        let activePort = activeController?.webView.url?.port
+        let activePort = activeController?.engineView.url?.port
         for entry in ports {
             let title = "\(entry.port) — \(entry.process)"
             let item = NSMenuItem(title: title, action: #selector(selectPortFromMenu(_:)), keyEquivalent: "")
@@ -195,7 +367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
         let controller = activeController ?? openWindow(url: nil)
         guard let window = controller.window else { return }
-        portPicker.show(relativeTo: window, activePort: controller.webView.url?.port) { [weak controller] url in
+        portPicker.show(relativeTo: window, activePort: controller.engineView.url?.port) { [weak controller] url in
             controller?.load(url: url)
         }
     }
@@ -206,11 +378,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     @objc private func reloadPage() {
-        activeController?.webView.reload()
+        activeController?.reload()
     }
 
     @objc private func hardReloadPage() {
-        activeController?.webView.reloadFromOrigin()
+        activeController?.reloadFromOrigin()
     }
 
     @objc private func goBack() {
@@ -220,27 +392,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private static let zoomSteps: [CGFloat] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
 
     @objc private func zoomIn() {
-        guard let webView = activeController?.webView else { return }
-        if let next = Self.zoomSteps.first(where: { $0 > webView.pageZoom + 0.001 }) {
-            webView.pageZoom = next
+        guard let engineView = activeController?.engineView else { return }
+        if let next = Self.zoomSteps.first(where: { $0 > engineView.pageZoom + 0.001 }) {
+            engineView.pageZoom = next
         }
     }
 
     @objc private func zoomOut() {
-        guard let webView = activeController?.webView else { return }
-        if let prev = Self.zoomSteps.last(where: { $0 < webView.pageZoom - 0.001 }) {
-            webView.pageZoom = prev
+        guard let engineView = activeController?.engineView else { return }
+        if let prev = Self.zoomSteps.last(where: { $0 < engineView.pageZoom - 0.001 }) {
+            engineView.pageZoom = prev
         }
     }
 
     @objc private func resetZoom() {
-        guard let webView = activeController?.webView else { return }
-        webView.pageZoom = 1.0
-        webView.magnification = 1.0
+        activeController?.engineView.resetZoom()
     }
 
     @objc private func goForward() {
-        activeController?.webView.goForward()
+        activeController?.goForward()
     }
 
     @objc private func toggleJavaScript() {
@@ -291,7 +461,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     @objc private func showFindBar() {
         guard let controller = activeController, let window = controller.window else { return }
-        findBar.show(for: controller.webView, in: window)
+        findBar.show(for: controller.engineView, in: window)
     }
 
     @objc private func findNext() {
@@ -319,6 +489,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(selectWebKitEngine) {
+            menuItem.state = (activeController?.engine == .webkit) ? .on : .off
+            return activeController != nil
+        }
+        if menuItem.action == #selector(selectChromiumEngine) {
+            menuItem.title = ChromiumRuntime.shared.isInstalled ? "Chromium" : "Chromium…"
+            menuItem.state = (activeController?.engine == .chromium) ? .on : .off
+            return activeController != nil && !ChromiumRuntime.shared.isDownloading
+        }
+        if menuItem.action == #selector(toggleEngine) {
+            let next: BrowserEngine = (activeController?.engine == .chromium) ? .webkit : .chromium
+            let suffix = (next == .chromium && !ChromiumRuntime.shared.isInstalled) ? "…" : ""
+            menuItem.title = "Switch to \(next.displayName)\(suffix)"
+            return activeController != nil && !ChromiumRuntime.shared.isDownloading
+        }
+        if menuItem.action == #selector(toggleDefaultChromium) {
+            menuItem.state = BrowserEngine.defaultEngine == .chromium ? .on : .off
+            return !ChromiumRuntime.shared.isDownloading
+        }
+        if menuItem.action == #selector(removeChromiumRuntime) {
+            if ChromiumRuntime.shared.isPendingUninstall {
+                menuItem.title = "Chromium Removal Pending Quit"
+                return false
+            }
+            menuItem.title = "Remove Chromium Runtime…"
+            return ChromiumRuntime.shared.isInstalled && !ChromiumRuntime.shared.isDownloading
+        }
         if menuItem.action == #selector(toggleJavaScript) {
             guard let controller = activeController else {
                 menuItem.state = .off
@@ -449,6 +646,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let zoomOutItem = viewMenu.addItem(withTitle: "Zoom Out", action: #selector(zoomOut), keyEquivalent: "-")
         zoomOutItem.target = self
         viewMenu.addItem(.separator())
+
+        let engineItem = NSMenuItem(title: "Engine", action: nil, keyEquivalent: "")
+        let engineMenu = NSMenu(title: "Engine")
+        let webkitItem = engineMenu.addItem(withTitle: "WebKit", action: #selector(selectWebKitEngine), keyEquivalent: "")
+        webkitItem.target = self
+        let chromiumItem = engineMenu.addItem(withTitle: "Chromium…", action: #selector(selectChromiumEngine), keyEquivalent: "")
+        chromiumItem.target = self
+        let toggleEngineItem = NSMenuItem(title: "Switch Engine", action: #selector(toggleEngine), keyEquivalent: "E")
+        toggleEngineItem.keyEquivalentModifierMask = [.command, .shift]
+        toggleEngineItem.target = self
+        engineMenu.addItem(toggleEngineItem)
+        engineMenu.addItem(.separator())
+        let defaultChromiumItem = engineMenu.addItem(withTitle: "Use Chromium by Default", action: #selector(toggleDefaultChromium), keyEquivalent: "")
+        defaultChromiumItem.target = self
+        let removeChromiumItem = engineMenu.addItem(withTitle: "Remove Chromium Runtime…", action: #selector(removeChromiumRuntime), keyEquivalent: "")
+        removeChromiumItem.target = self
+        engineItem.submenu = engineMenu
+        viewMenu.addItem(engineItem)
+
+        viewMenu.addItem(.separator())
         let jsItem = viewMenu.addItem(withTitle: "JavaScript", action: #selector(toggleJavaScript), keyEquivalent: "")
         jsItem.target = self
         let mobileUAItem = viewMenu.addItem(withTitle: "Mobile User Agent", action: #selector(toggleMobileUserAgent), keyEquivalent: "")
@@ -513,11 +730,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     }
 }
 
-let rawArg = CommandLine.arguments.dropFirst().first { !$0.hasPrefix("-") }
+let args = Array(CommandLine.arguments.dropFirst())
+let rawArg = args.first { !$0.hasPrefix("-") }
 let initialURL = rawArg.flatMap(parseURL)
+let engineOverride: BrowserEngine? = args.contains("--chromium")
+    ? .chromium
+    : (args.contains("--webkit") ? .webkit : nil)
 
-let app = NSApplication.shared
+let app = PortholeApplication.shared
 app.setActivationPolicy(.regular)
-let delegate = AppDelegate(initialURL: initialURL)
+let delegate = AppDelegate(initialURL: initialURL, engineOverride: engineOverride)
 app.delegate = delegate
 app.run()

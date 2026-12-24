@@ -231,7 +231,17 @@ enum StartPage {
     </template>
 
     <script>
-      const post = (name, body) => window.webkit.messageHandlers[name].postMessage(body);
+      const post = (name, body) => {
+        if (window.webkit?.messageHandlers?.[name]) {
+          window.webkit.messageHandlers[name].postMessage(body);
+          return;
+        }
+        fetch(`porthole://start/action/${name}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ value: body })
+        }).catch(() => {});
+      };
 
       const element = (tag, className, text = '') =>
         Object.assign(document.createElement(tag), { className, textContent: text });
