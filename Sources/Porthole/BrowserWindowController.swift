@@ -122,6 +122,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
     private(set) var isJavaScriptEnabled = true
     private(set) var isFloating = false
     private(set) var isMobileUserAgent = false
+    private(set) var isOutlinesEnabled = false
     var onClose: ((BrowserWindowController) -> Void)?
 
     init(initialURL: URL?) {
@@ -338,6 +339,29 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
         }
     }
 
+    func toggleOutlines() {
+        isOutlinesEnabled.toggle()
+        applyOutlines()
+    }
+
+    private func applyOutlines() {
+        guard !webView.isStartPage else { return }
+        if isOutlinesEnabled {
+            let js = """
+            (function() {
+              if (document.getElementById('__porthole_outlines__')) return;
+              const style = document.createElement('style');
+              style.id = '__porthole_outlines__';
+              style.textContent = '*, *::before, *::after { outline: 1px solid rgba(255, 69, 58, 0.55) !important; outline-offset: -1px !important; }';
+              (document.head || document.documentElement).appendChild(style);
+            })();
+            """
+            webView.evaluateJavaScript(js)
+        } else {
+            webView.evaluateJavaScript("document.getElementById('__porthole_outlines__')?.remove();")
+        }
+    }
+
     func resizeViewport(width: CGFloat, height: CGFloat) {
         guard let window = window else { return }
         var frame = window.frame
@@ -491,6 +515,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if webView.url?.scheme == "porthole" {
             window?.title = "Porthole"
+        } else if isOutlinesEnabled {
+            applyOutlines()
         }
     }
 

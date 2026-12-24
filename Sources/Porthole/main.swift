@@ -157,6 +157,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         activeController?.toggleMobileUserAgent()
     }
 
+    @objc private func toggleOutlines() {
+        activeController?.toggleOutlines()
+    }
+
     private static let viewportPresets: [(title: String, width: CGFloat, height: CGFloat, key: String)] = [
         ("Mobile (390×844)", 390, 844, "1"),
         ("Tablet (768×1024)", 768, 1024, "2"),
@@ -239,6 +243,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 return false
             }
             menuItem.state = controller.isMobileUserAgent ? .on : .off
+            return true
+        }
+        if menuItem.action == #selector(toggleOutlines) {
+            guard let controller = activeController else {
+                menuItem.state = .off
+                return false
+            }
+            menuItem.state = controller.isOutlinesEnabled ? .on : .off
             return true
         }
         if menuItem.action == #selector(copyCurrentURL) || menuItem.action == #selector(openInDefaultBrowser) {
@@ -335,6 +347,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         jsItem.target = self
         let mobileUAItem = viewMenu.addItem(withTitle: "Mobile User Agent", action: #selector(toggleMobileUserAgent), keyEquivalent: "")
         mobileUAItem.target = self
+        let outlinesItem = viewMenu.addItem(withTitle: "Element Outlines", action: #selector(toggleOutlines), keyEquivalent: "b")
+        outlinesItem.target = self
         viewMenu.addItem(.separator())
         let inspectItem = NSMenuItem(title: "Toggle Web Inspector", action: #selector(toggleWebInspector), keyEquivalent: "i")
         inspectItem.keyEquivalentModifierMask = [.command, .option]
