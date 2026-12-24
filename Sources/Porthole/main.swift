@@ -4,6 +4,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private let initialURL: URL?
     private var controllers: [BrowserWindowController] = []
     private let portPicker = PortPickerController()
+    private let findBar = FindBarController()
 
     init(initialURL: URL?) {
         self.initialURL = initialURL
@@ -186,6 +187,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         activeController?.clearSiteData(all: true)
     }
 
+    @objc private func showFindBar() {
+        guard let controller = activeController, let window = controller.window else { return }
+        findBar.show(for: controller.webView, in: window)
+    }
+
+    @objc private func findNext() {
+        if findBar.isVisible {
+            findBar.findNext()
+        } else {
+            showFindBar()
+        }
+    }
+
+    @objc private func findPrevious() {
+        if findBar.isVisible {
+            findBar.findPrevious()
+        } else {
+            showFindBar()
+        }
+    }
+
     @objc private func toggleWebInspector() {
         activeController?.toggleWebInspector()
     }
@@ -271,6 +293,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(.separator())
+        let findItem = editMenu.addItem(withTitle: "Find…", action: #selector(showFindBar), keyEquivalent: "f")
+        findItem.target = self
+        let findNextItem = editMenu.addItem(withTitle: "Find Next", action: #selector(findNext), keyEquivalent: "g")
+        findNextItem.target = self
+        let findPrevItem = NSMenuItem(title: "Find Previous", action: #selector(findPrevious), keyEquivalent: "G")
+        findPrevItem.keyEquivalentModifierMask = [.command, .shift]
+        findPrevItem.target = self
+        editMenu.addItem(findPrevItem)
         editItem.submenu = editMenu
         mainMenu.addItem(editItem)
 
