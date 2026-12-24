@@ -5,6 +5,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private var controllers: [BrowserWindowController] = []
     private let portPicker = PortPickerController()
     private let findBar = FindBarController()
+    private var didFinishLaunching = false
+    private var pendingURLs: [URL] = []
 
     init(initialURL: URL?) {
         self.initialURL = initialURL
@@ -13,10 +15,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private static let crossUserPromptKey = "PortholeCrossUserPromptDismissed"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        didFinishLaunching = true
         setupMenu()
-        openWindow(url: initialURL)
+        if !pendingURLs.isEmpty {
+            let urls = pendingURLs
+            pendingURLs.removeAll()
+            for url in urls {
+                openWindow(url: url)
+            }
+        } else {
+            openWindow(url: initialURL)
+        }
         NSApp.activate(ignoringOtherApps: true)
         promptForCrossUserDiscoveryIfNeeded()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let webURLs = urls.filter { url in
+            guard let scheme = url.scheme?.lowercased() else { return false }
+            return scheme == "http" || scheme == "https"
+        }
+        guard !webURLs.isEmpty else { return }
+
+        if !didFinishLaunching {
+            pendingURLs.append(contentsOf: webURLs)
+            return
+        }
+
+        for (index, url) in webURLs.enumerated() {
+            if index == 0, let controller = activeController, controller.webView.isStartPage {
+                controller.load(url: url)
+                controller.window?.makeKeyAndOrderFront(nil)
+            } else {
+                openWindow(url: url)
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func promptForCrossUserDiscoveryIfNeeded() {
