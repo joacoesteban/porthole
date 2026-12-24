@@ -74,7 +74,7 @@ enum StartPage {
           radial-gradient(52vw 70vh at 98% 30%, oklch(from var(--ambient-2) var(--ambient-l) var(--ambient-c) h / var(--ambient-a)), transparent),
           radial-gradient(64vw 56vh at 38% 106%, oklch(from var(--ambient-3) var(--ambient-l) var(--ambient-c) h / var(--ambient-a)), transparent);
       }
-      main { max-width: 1240px; margin: 0 auto; padding: 0 36px 56px; }
+      main { max-width: 1240px; margin: 0 auto; padding: 28px 36px 56px; }
       button, input { font: inherit; color: inherit; border: 0; background: none; }
       svg { display: block; fill: none; stroke: currentColor; stroke-width: 2.25; stroke-linecap: round; stroke-linejoin: round; }
 
@@ -101,7 +101,7 @@ enum StartPage {
         mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
       }
 
-      form { position: sticky; top: 20px; z-index: 5; display: flex; gap: 10px; margin: 20px 0 28px; }
+      form { position: sticky; top: 36px; z-index: 5; display: flex; gap: 10px; margin: 12px 0 28px; }
       form .glass { border-radius: 28px; -webkit-backdrop-filter: blur(16px) saturate(1.9); backdrop-filter: blur(16px) saturate(1.9); }
       .field { flex: 1; min-width: 0; transition: box-shadow .2s; }
       input { display: block; width: 100%; height: 56px; padding: 0 26px; font: 600 20px/56px var(--round); outline: 0; user-select: text; }

@@ -113,11 +113,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
         let rect = NSRect(x: 0, y: 0, width: 1200, height: 800)
         let window = NSWindow(
             contentRect: rect,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = initialURL?.absoluteString ?? "Porthole"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
         window.center()
         window.contentView = view
 
