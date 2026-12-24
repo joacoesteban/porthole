@@ -291,6 +291,33 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, WKNav
         }
     }
 
+    private var webInspector: NSObject? {
+        webView.responds(to: Selector(("_inspector")))
+            ? webView.value(forKey: "_inspector") as? NSObject
+            : nil
+    }
+
+    func toggleWebInspector() {
+        guard let inspector = webInspector else { return }
+        let isVisible = (inspector.value(forKey: "isVisible") as? Bool) ?? false
+        let action = Selector((isVisible ? "close" : "show"))
+        if inspector.responds(to: action) {
+            _ = inspector.perform(action)
+        }
+    }
+
+    func toggleElementSelection() {
+        guard let inspector = webInspector else { return }
+        let isVisible = (inspector.value(forKey: "isVisible") as? Bool) ?? false
+        if !isVisible, inspector.responds(to: Selector(("show"))) {
+            _ = inspector.perform(Selector(("show")))
+        }
+        let action = Selector(("toggleElementSelection"))
+        if inspector.responds(to: action) {
+            _ = inspector.perform(action)
+        }
+    }
+
     func promptForURL() {
         guard let window = window else { return }
         let alert = NSAlert()

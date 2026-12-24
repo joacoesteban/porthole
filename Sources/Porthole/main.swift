@@ -146,6 +146,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         activeController?.toggleJavaScript()
     }
 
+    @objc private func toggleWebInspector() {
+        activeController?.toggleWebInspector()
+    }
+
+    @objc private func toggleElementSelection() {
+        activeController?.toggleElementSelection()
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(toggleJavaScript) {
             guard let controller = activeController else {
@@ -226,6 +234,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         viewMenu.addItem(.separator())
         let jsItem = viewMenu.addItem(withTitle: "JavaScript", action: #selector(toggleJavaScript), keyEquivalent: "")
         jsItem.target = self
+        viewMenu.addItem(.separator())
+        let inspectItem = NSMenuItem(title: "Toggle Web Inspector", action: #selector(toggleWebInspector), keyEquivalent: "i")
+        inspectItem.keyEquivalentModifierMask = [.command, .option]
+        inspectItem.target = self
+        viewMenu.addItem(inspectItem)
+        let selectElementItem = NSMenuItem(title: "Select Element", action: #selector(toggleElementSelection), keyEquivalent: "c")
+        selectElementItem.keyEquivalentModifierMask = [.command, .option]
+        selectElementItem.target = self
+        viewMenu.addItem(selectElementItem)
         viewItem.submenu = viewMenu
         mainMenu.addItem(viewItem)
 
